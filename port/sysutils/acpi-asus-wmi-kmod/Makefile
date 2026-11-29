@@ -1,6 +1,6 @@
 PORTNAME=	acpi-asus-wmi-kmod
 DISTVERSIONPREFIX=	v
-DISTVERSION=	0.2.1
+DISTVERSION=	0.2.2
 CATEGORIES=	sysutils
 
 MAINTAINER=	skynet.vasyl@gmail.com
