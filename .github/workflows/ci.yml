@@ -86,6 +86,8 @@ jobs:
           run: |
             set -eu
             REPO_DIR=$(pwd)
+            git config --global --add safe.directory "$REPO_DIR"
+            git config --global --add safe.directory /usr/ports
             uname -a
 
             echo "=== 1. Build releng/15.1 (EVDEV_SUPPORT=1) ==="
