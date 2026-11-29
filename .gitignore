@@ -1,0 +1,17 @@
+*.o
+*.ko
+*.kld
+*.debug
+*_if.c
+*_if.h
+opt_*.h
+export_syms
+machine
+x86
+offset.inc
+assym.inc
+genassym.o
+.depend*
+*.orig
+*.rej
+work/
