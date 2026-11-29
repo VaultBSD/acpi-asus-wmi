@@ -80,7 +80,9 @@ jobs:
             else
               git -C /usr/ports sparse-checkout add /ports-mgmt/portlint
             fi
-            make -C /usr/ports/ports-mgmt/portlint NO_DEPENDS=yes BATCH=yes deinstall install clean
+            sed '1s|^#!.*|#!/usr/local/bin/perl|' \
+              /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
+            chmod 0755 /usr/local/bin/portlint
           run: |
             set -eu
             REPO_DIR=$(pwd)
