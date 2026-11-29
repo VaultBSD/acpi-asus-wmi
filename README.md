@@ -422,6 +422,16 @@ Key/switch events exposed to Wayland, X11, and `libinput`:
 | `0x7c` / `0x82` / `0x88` | `KEY_MICMUTE` / `KEY_CAMERA` / `KEY_RFKILL` | Mic mute / camera / radio toggle |
 | `0xbd` / `0xfa` | `KEY_PROG2` + `SW_TABLET_MODE` (`EV_SW`) | Lid flip / 360° convertible tablet-mode transition |
 
+#### Hotkey Behavior on ROG Laptops (e.g. ROG Flow X13 + KDE Plasma)
+
+- **`Fn+F2` / `Fn+F3`** (`0xc5` / `0xc4`): Handled in-kernel when `handle_keys=1` to step keyboard LED brightness (`0..3`), while also emitting `KEY_KBDILLUMDOWN` / `KEY_KBDILLUMUP`.
+- **`Fn+F4`** (`0xb3`): Emits `KEY_PROG4` (`XF86Launch4`). There is no in-kernel RGB effect on single-color models such as the GV301QE; bindable as `Launch (4)` in KDE **System Settings → Keyboard → Shortcuts**.
+- **`Fn+F5`** (`0xae`): Handled in-kernel when `handle_keys=1` to cycle `dev.acpi_asus_wmi.0.throttle_thermal_policy` (`0` Balanced → `1` Overboost/Turbo → `2` Silent → `0`) and also emits `KEY_FN_F5`. Pair with a `devd(8)` hook or desktop shortcut if you want an OSD notification.
+- **`Fn+F6`** (Screenshot / Snipping): Sent by ASUS N-KEY firmware as standard `Meta+Shift+S` on `hkbd0` (not a `0xff31` vendor HID report). In KDE Plasma, Spectacle defaults to `Print` / `Meta+Shift+Print`; bind `Meta+Shift+S` to **Spectacle → Capture Rectangular Region** in KDE Shortcuts to enable it.
+- **`Fn+F7` / `Fn+F8`** (`0x10` / `0x20`): Emit `KEY_BRIGHTNESSDOWN` / `KEY_BRIGHTNESSUP`, handled natively by KDE PowerDevil and Wayland compositors via `/dev/backlight/backlight0` (e.g. `amdgpu_bl0`).
+- **ROG button** (`0x38`): Emits `KEY_PROG3` (`XF86Launch3`); bindable as `Launch (3)` in KDE **System Settings → Keyboard → Shortcuts** (e.g. to open a profile switcher, terminal, or system monitor).
+- **Dedicated Volume & Mic Mute buttons**: Volume Down / Up arrive via standard `hcons0` Consumer Control, and Mic Mute (`0x7c`) emits `KEY_MICMUTE` — both work out of the box in KDE.
+
 Inspect live events from user space:
 
 ```sh
