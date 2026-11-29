@@ -144,7 +144,8 @@ jobs:
             PKG_FILE=$(find /usr/ports/sysutils/acpi-asus-wmi-kmod/work /usr/ports/packages -name "*.pkg" 2>/dev/null | head -n 1)
             test -n "$PKG_FILE" && test -f "$PKG_FILE"
             pkg info -F "$PKG_FILE"
-            pkg info -F "$PKG_FILE" | grep -q "/boot/modules/acpi_asus_wmi.ko"
+            pkg info -lF "$PKG_FILE"
+            pkg info -lF "$PKG_FILE" | grep -q "/boot/modules/acpi_asus_wmi.ko"
 
             mkdir -p "$REPO_DIR/ci-artifacts"
             cp "$PKG_FILE" "$REPO_DIR/ci-artifacts/"
