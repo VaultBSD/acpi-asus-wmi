@@ -181,20 +181,25 @@ jobs:
           retention-days: 1
 
   build-release-pkg:
-    name: Build FreeBSD Release Package (${{ needs.semantic-version.outputs.tag }})
+    name: Build FreeBSD ${{ matrix.freebsd_release }} Package (${{ needs.semantic-version.outputs.tag }})
     needs: semantic-version
     if: needs.semantic-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        # Add "15.2" here once vmactions/freebsd-vm publishes the FreeBSD 15.2 VM image.
+        freebsd_release: ["15.1"]
     steps:
       - name: Checkout tag ${{ needs.semantic-version.outputs.tag }}
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.semantic-version.outputs.tag }}
 
-      - name: Build port package on FreeBSD 15.1 VM
+      - name: Build port package on FreeBSD ${{ matrix.freebsd_release }} VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "15.1"
+          release: "${{ matrix.freebsd_release }}"
           usesh: true
           mem: 4096
           cpu: 4
@@ -203,7 +208,7 @@ jobs:
             if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
               rm -rf /usr/src
               git clone --depth=1 --filter=blob:none --sparse \
-                --branch releng/15.1 https://git.FreeBSD.org/src.git /usr/src
+                --branch "releng/${{ matrix.freebsd_release }}" https://git.FreeBSD.org/src.git /usr/src
               git -C /usr/src sparse-checkout set --no-cone \
                 /sys /share/mk /Makefile /Makefile.inc1
             fi
@@ -234,14 +239,12 @@ jobs:
             mkdir -p "$REPO_DIR/release-artifacts"
             cp "$PKG_FILE" "$REPO_DIR/release-artifacts/"
             cp Makefile distinfo "$REPO_DIR/release-artifacts/"
-            cd "$REPO_DIR/release-artifacts"
-            sha256 *.pkg > SHA256SUMS
-            ls -la
+            ls -la "$REPO_DIR/release-artifacts/"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-artifacts
+          name: release-pkg-${{ matrix.freebsd_release }}
           path: release-artifacts/*
           retention-days: 7
 
@@ -264,8 +267,9 @@ jobs:
 
       - name: Update port Makefile and distinfo on main
         run: |
-          cp dl/release-artifacts/Makefile port/sysutils/acpi-asus-wmi-kmod/Makefile
-          cp dl/release-artifacts/distinfo port/sysutils/acpi-asus-wmi-kmod/distinfo
+          PKG_DIR=$(ls -d dl/release-pkg-* | head -n 1)
+          cp "${PKG_DIR}/Makefile" port/sysutils/acpi-asus-wmi-kmod/Makefile
+          cp "${PKG_DIR}/distinfo" port/sysutils/acpi-asus-wmi-kmod/distinfo
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if ! git diff --quiet -- port/sysutils/acpi-asus-wmi-kmod; then
@@ -275,12 +279,15 @@ jobs:
             git push origin main
           fi
 
-      - name: Publish GitHub Release
+      - name: Prepare checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p release-upload
+          cp dl/release-pkg-*/*.pkg release-upload/
+          (cd release-upload && sha256sum *.pkg > SHA256SUMS)
           gh release create "${{ needs.semantic-version.outputs.tag }}" \
-            dl/release-artifacts/*.pkg \
-            dl/release-artifacts/SHA256SUMS \
+            release-upload/*.pkg \
+            release-upload/SHA256SUMS \
             --title "${{ needs.semantic-version.outputs.tag }}" \
             --notes-file dl/release-notes/RELEASE_NOTES.md

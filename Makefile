@@ -1,4 +1,3 @@
-SRCTOP?=	/usr/src
 .PATH:		${.CURDIR}
 
 KMOD=		acpi_asus_wmi
@@ -7,7 +6,7 @@ SRCS+=		opt_acpi.h opt_evdev.h opt_hid.h opt_kbd.h
 SRCS+=		acpi_if.h acpi_wmi_if.h backlight_if.h hid_if.h
 SRCS+=		bus_if.h device_if.h
 
-CFLAGS+=	-I${.CURDIR} -I${SRCTOP}/sys/dev/acpi_support
+CFLAGS+=	-I${.CURDIR} -I${SYSDIR}/dev/acpi_support
 
 .if !defined(KERNBUILDDIR)
 opt_evdev.h:

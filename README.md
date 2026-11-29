@@ -1,6 +1,6 @@
 # acpi-asus-wmi (FreeBSD stable/15)
 
-Modernized FreeBSD `acpi_asus_wmi` kernel module and port (`sysutils/acpi-asus-wmi-kmod`) providing working keyboard backlight LED control, fan monitoring and custom fan curves, thermal policies, battery charge threshold, PPT power limits, tablet-mode reporting, and GPU controls for modern ASUS ROG/TUF laptops on FreeBSD `stable/15`.
+Modernized FreeBSD `acpi_asus_wmi` kernel module and port (`sysutils/acpi-asus-wmi-kmod`) providing working keyboard backlight LED control, fan monitoring and custom fan curves, thermal policies, battery charge threshold, PPT power limits, tablet-mode reporting, and GPU controls for modern ASUS ROG/TUF laptops across FreeBSD `releng/15.1`, `releng/15.2`, and `stable/15`.
 
 ## Key Fixes & Features
 
@@ -43,6 +43,8 @@ Or install a prebuilt `.pkg` from [GitHub Releases](https://github.com/skynet-co
 ```sh
 sudo pkg add acpi-asus-wmi-kmod-*.pkg
 ```
+
+> **Note (`releng/15.2` / `stable/15`):** FreeBSD `USES=kmod` binds binary packages to `OSVERSION` (`.1501000` for `15.1-RELEASE`, `.1502000` for `15.2-RELEASE`). Users on `releng/15.2` or `stable/15` should build from the port (`make install clean`, optionally passing `SRC_BASE=/path/to/src`) or install the matching `.1502000.pkg` once published.
 
 To load `/boot/modules/acpi_asus_wmi.ko` at boot instead of the base kernel's `/boot/kernel/acpi_asus_wmi.ko`, add it to `kld_list` in `/etc/rc.conf`:
 
@@ -477,7 +479,7 @@ sudo service devd restart
 
 - **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**:
   - `lint-and-unit-tests`: runs `shellcheck` on `tests/test_module.sh` and compiles/runs [`tests/unit_tests.c`](tests/unit_tests.c) under AddressSanitizer + UndefinedBehaviorSanitizer.
-  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`EVDEV_SUPPORT=1`, `WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -AC`, and builds/verifies the `.pkg` with `stage check-plist stage-qa package`.
+  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`releng/15.1` with `EVDEV_SUPPORT=1` and `WITHOUT_EVDEV=1`, `releng/15.2` with `SYSDIR` and `EVDEV_SUPPORT=1`/`WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -AC`, builds/verifies the `.pkg` with `stage check-plist stage-qa package`, and validates port staging against `releng/15.2` (`SRC_BASE=/tmp/src-15.2`).
 - **Semantic Release ([`.github/workflows/release.yml`](.github/workflows/release.yml))**:
   - Triggered on every push / merged PR to `main` using [Conventional Commits](https://www.conventionalcommits.org/):
     - `feat!:` or `BREAKING CHANGE:` -> **major** bump
