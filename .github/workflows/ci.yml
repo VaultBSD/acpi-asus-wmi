@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-unit-tests:
+    name: Lint & ASan/UBSan Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install lint & compiler tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang shellcheck
+
+      - name: ShellCheck test scripts
+        run: shellcheck tests/test_module.sh
+
+      - name: Compile and run C unit tests (ASan + UBSan)
+        run: |
+          clang -Wall -Wextra -Werror -fsanitize=address,undefined -O1 -g \
+            -I. tests/unit_tests.c -o /tmp/unit_tests
+          /tmp/unit_tests
+
+      - name: Validate FreeBSD port files
+        run: |
+          test -f port/sysutils/acpi-asus-wmi-kmod/Makefile
+          test -f port/sysutils/acpi-asus-wmi-kmod/distinfo
+          test -f port/sysutils/acpi-asus-wmi-kmod/pkg-descr
+          test -f port/sysutils/acpi-asus-wmi-kmod/files/pkg-message.in
+
+  freebsd-build-and-port:
+    name: FreeBSD 15.1 / stable/15 Build, Smoke Test & Port QA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run FreeBSD 15.1 VM checks
+        id: vm
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.1"
+          usesh: true
+          mem: 4096
+          cpu: 4
+          prepare: |
+            pkg install -y git portlint
+            if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
+              rm -rf /usr/src
+              git clone --depth=1 --filter=blob:none --sparse \
+                --branch releng/15.1 https://git.FreeBSD.org/src.git /usr/src
+              git -C /usr/src sparse-checkout set --no-cone \
+                /sys /share/mk /Makefile /Makefile.inc1
+            fi
+            rm -rf /tmp/src-stable15
+            git clone --depth=1 --filter=blob:none --sparse \
+              --branch stable/15 https://git.FreeBSD.org/src.git /tmp/src-stable15
+            git -C /tmp/src-stable15 sparse-checkout set --no-cone \
+              /sys /share/mk
+            if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
+              rm -rf /usr/ports
+              git clone --depth=1 --filter=blob:none --sparse \
+                https://git.FreeBSD.org/ports.git /usr/ports
+              git -C /usr/ports sparse-checkout set --no-cone \
+                /Mk /Templates /Keywords /GIDs /UIDs
+            fi
+          run: |
+            set -eu
+            REPO_DIR=$(pwd)
+            uname -a
+
+            echo "=== 1. Build releng/15.1 (EVDEV_SUPPORT=1) ==="
+            make clean
+            make
+
+            echo "=== 2. Build releng/15.1 (WITHOUT_EVDEV=1) ==="
+            make clean
+            make WITHOUT_EVDEV=1
+
+            echo "=== 3. Build stable/15 compatibility check ==="
+            make clean
+            make -m /tmp/src-stable15/share/mk \
+              SRCTOP=/tmp/src-stable15 SYSDIR=/tmp/src-stable15/sys
+
+            echo "=== 4. Rebuild releng/15.1 and run 3x kldload/kldunload smoke test ==="
+            make clean
+            make
+            kldload acpi_wmi 2>/dev/null || true
+            DMESG_BEFORE=$(dmesg | wc -l | tr -d ' ')
+            i=1
+            while [ "$i" -le 3 ]; do
+              kldload ./acpi_asus_wmi.ko
+              kldstat -v | grep -q "acpi_wmi/acpi_asus_wmi"
+              kldstat -v | grep -q "hidbus/asus_kbd_hid"
+              kldunload acpi_asus_wmi.ko
+              i=$((i + 1))
+            done
+            DMESG_AFTER=$(dmesg | wc -l | tr -d ' ')
+            NEW_LINES=$((DMESG_AFTER - DMESG_BEFORE))
+            if [ "$NEW_LINES" -gt 0 ]; then
+              if dmesg | tail -n "$NEW_LINES" | grep -iE "panic|fatal trap|page fault|use-after-free"; then
+                echo "Kernel error detected during smoke test" >&2
+                exit 1
+              fi
+            fi
+
+            echo "=== 5. Port lint, stage, check-plist, stage-qa & package ==="
+            rm -rf /usr/ports/sysutils/acpi-asus-wmi-kmod
+            mkdir -p /usr/ports/sysutils/acpi-asus-wmi-kmod
+            cp -R port/sysutils/acpi-asus-wmi-kmod/* /usr/ports/sysutils/acpi-asus-wmi-kmod/
+            portlint -C /usr/ports/sysutils/acpi-asus-wmi-kmod
+
+            cd /usr/ports/sysutils/acpi-asus-wmi-kmod
+            DISTFILE=$(make -V DISTFILES | cut -d: -f1)
+            WRKDIR_BASE=$(make -V WRKSRC:T)
+            mkdir -p /usr/ports/distfiles
+            git -C "$REPO_DIR" archive --format=tar.gz \
+              --prefix="${WRKDIR_BASE}/" \
+              -o "/usr/ports/distfiles/${DISTFILE}" HEAD
+
+            make NO_CHECKSUM=yes clean stage check-plist stage-qa package
+            PKG_FILE=$(make -V PKGFILE)
+            pkg info -F "$PKG_FILE"
+            pkg info -F "$PKG_FILE" | grep -q "/boot/modules/acpi_asus_wmi.ko"
+
+            mkdir -p "$REPO_DIR/ci-artifacts"
+            cp "$PKG_FILE" "$REPO_DIR/ci-artifacts/"
+            ls -la "$REPO_DIR/ci-artifacts/"
+
+      - name: Upload CI FreeBSD package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: acpi-asus-wmi-kmod-ci-pkg
+          path: ci-artifacts/*.pkg
+          retention-days: 14

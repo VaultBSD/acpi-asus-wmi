@@ -12,6 +12,7 @@ offset.inc
 assym.inc
 genassym.o
 .depend*
+.clice/
 *.orig
 *.rej
 work/

@@ -153,8 +153,6 @@ struct asus_kbd_hid_softc {
 #endif
 };
 
-static const uint32_t asus_kbd_backlight_levels[] = { 0, 33, 66, 100 };
-
 static const struct hid_device_id asus_kbd_hid_devs[] = {
 	{ HID_TLC(ASUS_KBD_HID_UPAGE, ASUS_KBD_HID_USAGE),
 	  HID_BVP(BUS_USB, 0x0b05, 0x19b6) },
@@ -198,20 +196,6 @@ static const struct {
 	{ 0xc5, KEY_KBDILLUMDOWN },
 };
 #endif
-
-static uint32_t
-asus_kbd_pct_to_level(uint32_t pct)
-{
-	int i;
-
-	for (i = 0; i < (int)nitems(asus_kbd_backlight_levels); i++) {
-		if (pct < asus_kbd_backlight_levels[i])
-			break;
-	}
-	if (i <= 0)
-		return (0);
-	return ((uint32_t)(i - 1));
-}
 
 static int
 asus_kbd_send_feature(struct asus_kbd_hid_softc *sc, const uint8_t *payload,
@@ -460,7 +444,6 @@ static int
 asus_kbd_hid_attach(device_t dev)
 {
 	struct asus_kbd_hid_softc *sc = device_get_softc(dev);
-	const struct hid_device_info *hw;
 	void *d_ptr = NULL;
 	hid_size_t d_len = 0;
 	int rsz;
@@ -514,8 +497,9 @@ asus_kbd_hid_attach(device_t dev)
 	}
 
 #ifdef EVDEV_SUPPORT
-	hw = hid_get_device_info(dev);
-	sc->evdev = evdev_alloc();
+	{
+		const struct hid_device_info *hw = hid_get_device_info(dev);
+		sc->evdev = evdev_alloc();
 	evdev_set_name(sc->evdev, device_get_desc(dev));
 	evdev_set_phys(sc->evdev, device_get_nameunit(dev));
 	if (hw != NULL)
@@ -531,6 +515,7 @@ asus_kbd_hid_attach(device_t dev)
 	if (error != 0) {
 		device_printf(dev, "Failed to register evdev: %d\n", error);
 		goto fail_evdev;
+	}
 	}
 #endif
 

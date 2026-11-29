@@ -133,10 +133,8 @@
 #define	ASUS_WMI_EVENT_MASK		0xFFFF
 #define	ASUS_WMI_EVENT_VALUE_ATK	0xFF
 
-/* Fan curve geometry */
-#define	ASUS_FAN_CURVE_POINTS		8
-#define	ASUS_FAN_CURVE_BUF_LEN		16
-#define	ASUS_FAN_CURVE_PROFILES		3
+/* Shared pure-logic helpers & fan curve geometry */
+#include "acpi_asus_wmi_util.h"
 
 /* Shared keyboard backlight & hotkey bridge (acpi_asus_wmi <-> asus_kbd_hid) */
 typedef int (*asus_kbd_get_fn_t)(device_t dev, uint32_t *level);

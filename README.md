@@ -50,3 +50,15 @@ To ensure `/boot/modules/acpi_asus_wmi.ko` is loaded instead of `/boot/kernel/ac
 | `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **43/43 PASS** | Auto-loaded via `kld_list`, SDDM -> Hyprland autologin verified |
 | `GENERIC-KASAN` | Instrumented (`__asan_`) | **43/43 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
 | `GENERIC-KMSAN` | Instrumented (`__msan_`) | **43/43 PASS** | `debug.kmsan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean (booted with `if_iwlwifi` blocklisted due to base `net80211`/`iwlwifi` MSan panic) |
+
+## CI & Semantic Releases
+
+- **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**:
+  - `lint-and-unit-tests`: runs `shellcheck` on `tests/test_module.sh` and compiles/runs [`tests/unit_tests.c`](tests/unit_tests.c) under AddressSanitizer + UndefinedBehaviorSanitizer.
+  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`EVDEV_SUPPORT=1`, `WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -C`, and builds/verifies the `.pkg` with `stage check-plist stage-qa package`.
+- **Semantic Release ([`.github/workflows/release.yml`](.github/workflows/release.yml))**:
+  - Triggered on every push / merged PR to `main` using [Conventional Commits](https://www.conventionalcommits.org/):
+    - `feat!:` or `BREAKING CHANGE:` -> **major** bump
+    - `feat:` -> **minor** bump
+    - `fix:` / `perf:` / `refactor:` / `revert:` -> **patch** bump
+  - Tags `vX.Y.Z`, generates the authentic port `distinfo` and `.pkg` inside FreeBSD 15.1, updates `port/sysutils/acpi-asus-wmi-kmod/{Makefile,distinfo}` on `main`, and publishes the GitHub Release with `.pkg` and `SHA256SUMS` attachments.

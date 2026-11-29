@@ -629,8 +629,6 @@ MODULE_DEPEND(acpi_asus_wmi, evdev, 1, 1, 1);
 #endif
 MODULE_VERSION(acpi_asus_wmi, 1);
 
-static const uint32_t acpi_asus_wmi_backlight_levels[] = { 0, 33, 66, 100 };
-
 static __inline void
 acpi_asus_wmi_free_buffer(ACPI_BUFFER *buf)
 {
@@ -645,25 +643,14 @@ static inline uint32_t
 devstate_to_kbd_bkl_level(UINT32 val)
 {
 
-	return (acpi_asus_wmi_backlight_levels[val & 0x3]);
+	return (asus_kbd_level_to_pct(val));
 }
 
 static inline UINT32
 kbd_bkl_level_to_devstate(uint32_t bkl)
 {
-	UINT32 val;
-	int i;
 
-	for (i = 0; i < (int)nitems(acpi_asus_wmi_backlight_levels); i++) {
-		if (bkl < acpi_asus_wmi_backlight_levels[i])
-			break;
-	}
-	if (i <= 0)
-		i = 1;
-	val = (UINT32)(i - 1) & 0x3;
-	if (val != 0)
-		val |= 0x80;
-	return (val);
+	return (asus_kbd_level_to_devstate(bkl));
 }
 
 static uint32_t
@@ -698,14 +685,7 @@ asus_fan_curve_write_hw(struct acpi_asus_wmi_softc *sc, enum asus_fan_id fan)
 		return (ENODEV);
 	dev_id = asus_fan_dev_id(fan);
 
-	a1 = (UINT32)fc->temp[0] | ((UINT32)fc->temp[1] << 8) |
-	    ((UINT32)fc->temp[2] << 16) | ((UINT32)fc->temp[3] << 24);
-	a2 = (UINT32)fc->temp[4] | ((UINT32)fc->temp[5] << 8) |
-	    ((UINT32)fc->temp[6] << 16) | ((UINT32)fc->temp[7] << 24);
-	a3 = (UINT32)fc->pwm[0] | ((UINT32)fc->pwm[1] << 8) |
-	    ((UINT32)fc->pwm[2] << 16) | ((UINT32)fc->pwm[3] << 24);
-	a4 = (UINT32)fc->pwm[4] | ((UINT32)fc->pwm[5] << 8) |
-	    ((UINT32)fc->pwm[6] << 16) | ((UINT32)fc->pwm[7] << 24);
+	asus_fan_curve_pack(fc->temp, fc->pwm, &a1, &a2, &a3, &a4);
 
 	return (acpi_asus_wmi_evaluate_method5(sc->wmi_dev,
 	    ASUS_WMI_METHODID_DEVS, dev_id, a1, a2, a3, a4, NULL));
@@ -1175,49 +1155,6 @@ format_fan_curve(char *buf, size_t buflen, const uint8_t *temp,
 }
 
 static int
-parse_fan_curve(const char *str, uint8_t *temp_out, uint8_t *pwm_out)
-{
-	const char *p = str;
-	char *endp = NULL;
-	unsigned long t, w;
-
-	for (int i = 0; i < ASUS_FAN_CURVE_POINTS; i++) {
-		while (*p == ' ' || *p == '\t')
-			p++;
-		if (*p < '0' || *p > '9')
-			return (EINVAL);
-		t = strtoul(p, &endp, 10);
-		if (endp == p || *endp != ':')
-			return (EINVAL);
-		p = endp + 1;
-		if (*p < '0' || *p > '9')
-			return (EINVAL);
-		w = strtoul(p, &endp, 10);
-		if (endp == p)
-			return (EINVAL);
-		if (t > 120 || w > 100)
-			return (EINVAL);
-		if (i > 0 && (t < temp_out[i - 1] || w < pwm_out[i - 1]))
-			return (EINVAL);
-		temp_out[i] = (uint8_t)t;
-		pwm_out[i] = (uint8_t)w;
-		p = endp;
-		while (*p == ' ' || *p == '\t')
-			p++;
-		if (i < ASUS_FAN_CURVE_POINTS - 1) {
-			if (*p != ',')
-				return (EINVAL);
-			p++;
-		}
-	}
-	while (*p == ' ' || *p == '\t' || *p == '\n')
-		p++;
-	if (*p != '\0')
-		return (EINVAL);
-	return (0);
-}
-
-static int
 acpi_asus_wmi_fan_curve_sysctl(SYSCTL_HANDLER_ARGS)
 {
 	struct acpi_asus_wmi_softc *sc = (struct acpi_asus_wmi_softc *)oidp->oid_arg1;
@@ -1244,7 +1181,7 @@ acpi_asus_wmi_fan_curve_sysctl(SYSCTL_HANDLER_ARGS)
 	format_fan_curve(buf, sizeof(buf), fc->temp, fc->pwm);
 	error = sysctl_handle_string(oidp, buf, sizeof(buf), req);
 	if (error == 0 && req->newptr != NULL) {
-		error = parse_fan_curve(buf, new_temp, new_pwm);
+		error = asus_fan_curve_parse(buf, new_temp, new_pwm);
 		if (error == 0) {
 			uint8_t old_temp[ASUS_FAN_CURVE_POINTS];
 			uint8_t old_pwm[ASUS_FAN_CURVE_POINTS];
@@ -1461,7 +1398,7 @@ acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg)
 	case ASUS_SYSCTL_KBD_BKL_WMI:
 		if (arg < 0 || arg > 3)
 			return (EINVAL);
-		sc->kbd_bkl_level = acpi_asus_wmi_backlight_levels[arg];
+		sc->kbd_bkl_level = asus_kbd_level_to_pct((uint32_t)arg);
 		if (arg != 0)
 			arg |= 0x80;
 		return (acpi_wpi_asus_set_devstate(sc, dev_id, (UINT32)arg,
@@ -1830,9 +1767,9 @@ acpi_asus_wmi_backlight_get_status(device_t dev, struct backlight_props *props)
 	ACPI_SERIAL_BEGIN(asus_wmi);
 	props->brightness = sc->kbd_bkl_level;
 	ACPI_SERIAL_END(asus_wmi);
-	props->nlevels = nitems(acpi_asus_wmi_backlight_levels);
-	memcpy(props->levels, acpi_asus_wmi_backlight_levels,
-	    sizeof(acpi_asus_wmi_backlight_levels));
+	props->nlevels = nitems(asus_kbd_backlight_levels);
+	memcpy(props->levels, asus_kbd_backlight_levels,
+	    sizeof(asus_kbd_backlight_levels));
 
 	return (0);
 }

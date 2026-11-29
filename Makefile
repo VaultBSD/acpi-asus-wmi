@@ -11,7 +11,11 @@ CFLAGS+=	-I${.CURDIR} -I${SRCTOP}/sys/dev/acpi_support
 
 .if !defined(KERNBUILDDIR)
 opt_evdev.h:
+.if defined(WITHOUT_EVDEV)
+	:> ${.TARGET}
+.else
 	echo "#define EVDEV_SUPPORT 1" > ${.TARGET}
+.endif
 .endif
 
 .include <bsd.kmod.mk>
