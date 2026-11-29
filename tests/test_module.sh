@@ -5,6 +5,7 @@
 set -eu
 
 MODULE_PATH="${MODULE_PATH:-./acpi_asus_wmi.ko}"
+KLD_NAME=$(basename "$MODULE_PATH")
 FAILS=0
 PASSES=0
 
@@ -34,8 +35,11 @@ check_sysctl_range() {
 }
 
 cleanup_module() {
-	if kldstat -q -n acpi_asus_wmi; then
-		kldunload acpi_asus_wmi >/dev/null 2>&1 || true
+	if kldstat -q -n "$KLD_NAME"; then
+		kldunload "$KLD_NAME" >/dev/null 2>&1 || true
+	fi
+	if kldstat -q -n acpi_asus_wmi.ko; then
+		kldunload acpi_asus_wmi.ko >/dev/null 2>&1 || true
 	fi
 }
 
@@ -48,7 +52,7 @@ cleanup_module
 kldload "$MODULE_PATH"
 sleep 1
 
-if kldstat -q -n acpi_asus_wmi; then
+if kldstat -q -n "$KLD_NAME"; then
 	log_pass "kldload $MODULE_PATH"
 else
 	log_fail "kldload $MODULE_PATH failed"
@@ -258,7 +262,7 @@ log_pass "concurrent sysctl stress loop completed"
 # 5x kldunload / kldload leak & UAF cycle test
 cycle=1
 while [ "$cycle" -le 5 ]; do
-	kldunload acpi_asus_wmi
+	kldunload "$KLD_NAME"
 	kldload "$MODULE_PATH"
 	if ! sysctl -n dev.acpi_asus_wmi.0.cpu_fan_rpm >/dev/null 2>&1 || \
 	   ! sysctl -n dev.asus_kbd_hid.0.kbd_backlight >/dev/null 2>&1; then

@@ -42,3 +42,11 @@ To ensure `/boot/modules/acpi_asus_wmi.ko` is loaded instead of `/boot/kernel/ac
 
 - DSDT findings: [`docs/dsdt-gv301qe.md`](docs/dsdt-gv301qe.md)
 - Automated verification script: [`tests/test_module.sh`](tests/test_module.sh)
+
+### Verified Kernels (ASUS ROG Flow X13 GV301QE, FreeBSD 15.1-RELEASE-p7)
+
+| Kernel | `acpi_asus_wmi.ko` | Result | Notes |
+|---|---|---|---|
+| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **43/43 PASS** | Auto-loaded via `kld_list`, SDDM -> Hyprland autologin verified |
+| `GENERIC-KASAN` | Instrumented (`__asan_`) | **43/43 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
+| `GENERIC-KMSAN` | Instrumented (`__msan_`) | **43/43 PASS** | `debug.kmsan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean (booted with `if_iwlwifi` blocklisted due to base `net80211`/`iwlwifi` MSan panic) |
