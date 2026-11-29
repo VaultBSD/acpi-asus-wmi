@@ -122,18 +122,20 @@ jobs:
             rm -rf /usr/ports/sysutils/acpi-asus-wmi-kmod
             mkdir -p /usr/ports/sysutils/acpi-asus-wmi-kmod
             cp -R port/sysutils/acpi-asus-wmi-kmod/* /usr/ports/sysutils/acpi-asus-wmi-kmod/
-            portlint -C /usr/ports/sysutils/acpi-asus-wmi-kmod
+            git -C /usr/ports add --sparse sysutils/acpi-asus-wmi-kmod
+            DEVELOPER=yes portlint -AC /usr/ports/sysutils/acpi-asus-wmi-kmod
 
             cd /usr/ports/sysutils/acpi-asus-wmi-kmod
             DISTFILE=$(make -V DISTFILES | cut -d: -f1)
             WRKDIR_BASE=$(make -V WRKSRC:T)
-            mkdir -p /usr/ports/distfiles
+            mkdir -p /usr/ports/distfiles /usr/ports/packages
             git -C "$REPO_DIR" archive --format=tar.gz \
               --prefix="${WRKDIR_BASE}/" \
               -o "/usr/ports/distfiles/${DISTFILE}" HEAD
 
-            make NO_CHECKSUM=yes clean stage check-plist stage-qa package
-            PKG_FILE=$(make -V PKGFILE)
+            make NO_CHECKSUM=yes DEVELOPER=yes clean stage check-plist stage-qa package
+            PKG_FILE=$(find /usr/ports/sysutils/acpi-asus-wmi-kmod/work /usr/ports/packages -name "*.pkg" 2>/dev/null | head -n 1)
+            test -n "$PKG_FILE" && test -f "$PKG_FILE"
             pkg info -F "$PKG_FILE"
             pkg info -F "$PKG_FILE" | grep -q "/boot/modules/acpi_asus_wmi.ko"
 

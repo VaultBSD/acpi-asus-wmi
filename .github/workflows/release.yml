@@ -223,12 +223,14 @@ jobs:
             mkdir -p /usr/ports/sysutils/acpi-asus-wmi-kmod
             cp -R port/sysutils/acpi-asus-wmi-kmod/* /usr/ports/sysutils/acpi-asus-wmi-kmod/
 
+            mkdir -p /usr/ports/packages
             cd /usr/ports/sysutils/acpi-asus-wmi-kmod
             sed -i "" "s/^DISTVERSION=.*/DISTVERSION=	${VERSION}/" Makefile
             make makesum
-            make clean stage check-plist stage-qa package
+            make DEVELOPER=yes clean stage check-plist stage-qa package
 
-            PKG_FILE=$(make -V PKGFILE)
+            PKG_FILE=$(find /usr/ports/sysutils/acpi-asus-wmi-kmod/work /usr/ports/packages -name "*.pkg" 2>/dev/null | head -n 1)
+            test -n "$PKG_FILE" && test -f "$PKG_FILE"
             mkdir -p "$REPO_DIR/release-artifacts"
             cp "$PKG_FILE" "$REPO_DIR/release-artifacts/"
             cp Makefile distinfo "$REPO_DIR/release-artifacts/"
