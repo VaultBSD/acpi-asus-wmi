@@ -412,11 +412,13 @@ Key/switch events exposed to Wayland, X11, and `libinput`:
 
 | Firmware Code | `evdev` Event | Key / Action |
 |---|---|---|
-| `0xc4` / `0xc5` | `KEY_KBDILLUMUP` / `KEY_KBDILLUMDOWN` | Keyboard backlight up / down |
+| `0x10` / `0x20` | `KEY_BRIGHTNESSDOWN` / `KEY_BRIGHTNESSUP` | Screen brightness down / up (`Fn+F7` / `Fn+F8`) |
+| `0x35` / `0x61` | `KEY_DISPLAY_OFF` / `KEY_SWITCHVIDEOMODE` | Screen off / display output switch (`Fn+F9`) |
+| `0xc4` / `0xc5` / `0xc7` | `KEY_KBDILLUMUP` / `KEY_KBDILLUMDOWN` / `KEY_KBDILLUMTOGGLE` | Keyboard backlight up / down / toggle |
 | `0xae` | `KEY_FN_F5` | Fan / thermal performance profile (`Fn+F5`) |
 | `0x38` | `KEY_PROG3` (`XF86Launch3`) | ROG / Armoury Crate key |
 | `0xb3` | `KEY_PROG4` (`XF86Launch4`) | Aura lighting mode key |
-| `0x6b` | `KEY_TOUCHPAD_TOGGLE` | Touchpad toggle |
+| `0x6b` / `0x6c` | `KEY_TOUCHPAD_TOGGLE` / `KEY_SLEEP` | Touchpad toggle / sleep |
 | `0x7c` / `0x82` / `0x88` | `KEY_MICMUTE` / `KEY_CAMERA` / `KEY_RFKILL` | Mic mute / camera / radio toggle |
 | `0xbd` / `0xfa` | `KEY_PROG2` + `SW_TABLET_MODE` (`EV_SW`) | Lid flip / 360° convertible tablet-mode transition |
 

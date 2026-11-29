@@ -185,15 +185,39 @@ static const struct {
 	uint8_t		code;
 	uint16_t	key;
 } asus_kbd_evdev_map[] = {
+	{ 0x10, KEY_BRIGHTNESSDOWN },	/* Fn+F7 screen brightness down */
+	{ 0x20, KEY_BRIGHTNESSUP },	/* Fn+F8 screen brightness up */
+	{ 0x35, KEY_DISPLAY_OFF },	/* Screen off / display toggle */
 	{ 0x38, KEY_PROG3 },		/* Armoury Crate / ROG key */
-	{ 0x6b, KEY_TOUCHPAD_TOGGLE },
-	{ 0x7c, KEY_MICMUTE },
-	{ 0x82, KEY_CAMERA },
-	{ 0x88, KEY_RFKILL },
-	{ 0xae, KEY_FN_F5 },		/* Fan / Performance profile */
-	{ 0xb3, KEY_PROG4 },		/* Aura mode */
-	{ 0xc4, KEY_KBDILLUMUP },
-	{ 0xc5, KEY_KBDILLUMDOWN },
+	{ 0x4b, KEY_F14 },		/* Arrows / PgUp-PgDn toggle */
+	{ 0x4e, KEY_FN_ESC },		/* Fn-lock toggle */
+	{ 0x5c, KEY_PROG3 },		/* Fn+Space Power4Gear */
+	{ 0x5f, KEY_PROG2 },		/* Programmable key */
+	{ 0x61, KEY_SWITCHVIDEOMODE },	/* Fn+F9 display output switch */
+	{ 0x6a, KEY_F13 },		/* Screenpad toggle */
+	{ 0x6b, KEY_TOUCHPAD_TOGGLE },	/* Fn+F10 touchpad toggle */
+	{ 0x6c, KEY_SLEEP },		/* Fn+F11 sleep */
+	{ 0x7c, KEY_MICMUTE },		/* Mic mute */
+	{ 0x7e, KEY_EMOJI_PICKER },	/* Emoji picker */
+	{ 0x82, KEY_CAMERA },		/* Camera toggle */
+	{ 0x85, KEY_CAMERA },		/* Camera toggle (alt) */
+	{ 0x86, KEY_PROG1 },		/* MyASUS key */
+	{ 0x88, KEY_RFKILL },		/* Airplane mode / RF kill */
+	{ 0x8b, KEY_PROG1 },		/* ProArt Creator Hub key */
+	{ 0x92, KEY_CALC },		/* Fn+Enter calculator */
+	{ 0x99, KEY_PROG4 },		/* Fan / Performance profile (alt) */
+	{ 0xa5, KEY_F15 },		/* ROG Ally left back */
+	{ 0xa6, KEY_F16 },		/* ROG Ally QAM */
+	{ 0xa7, KEY_F17 },		/* ROG Ally ROG long-press */
+	{ 0xa8, KEY_F18 },		/* ROG Ally ROG long-press-release */
+	{ 0xae, KEY_FN_F5 },		/* Fn+F5 fan / performance profile */
+	{ 0xb2, KEY_PROG2 },		/* Fn+Left previous Aura mode */
+	{ 0xb3, KEY_PROG4 },		/* Fn+Right next Aura mode */
+	{ 0xb5, KEY_CALC },		/* Calculator */
+	{ 0xba, KEY_PROG2 },		/* Fn+C ASUS Splendid */
+	{ 0xc4, KEY_KBDILLUMUP },	/* Fn+F3 keyboard backlight up */
+	{ 0xc5, KEY_KBDILLUMDOWN },	/* Fn+F2 keyboard backlight down */
+	{ 0xc7, KEY_KBDILLUMTOGGLE },	/* Keyboard backlight toggle */
 };
 #endif
 
