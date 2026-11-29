@@ -76,8 +76,11 @@ jobs:
               git clone --depth=1 --filter=blob:none --sparse \
                 https://git.FreeBSD.org/ports.git /usr/ports
               git -C /usr/ports sparse-checkout set --no-cone \
-                /Mk /Templates /Keywords /GIDs /UIDs
+                /Mk /Templates /Keywords /GIDs /UIDs /ports-mgmt/portlint
+            else
+              git -C /usr/ports sparse-checkout add /ports-mgmt/portlint
             fi
+            make -C /usr/ports/ports-mgmt/portlint NO_DEPENDS=yes BATCH=yes deinstall install clean
           run: |
             set -eu
             REPO_DIR=$(pwd)
