@@ -24,19 +24,441 @@ Modernized FreeBSD `acpi_asus_wmi` kernel module and port (`sysutils/acpi-asus-w
 
 ## Building & Installing
 
+Build and load directly from source:
+
 ```sh
 make
 sudo kldload ./acpi_asus_wmi.ko
 ```
 
-Or via the FreeBSD port in [`port/sysutils/acpi-asus-wmi-kmod`](port/sysutils/acpi-asus-wmi-kmod):
+Or build and install via the FreeBSD port in [`port/sysutils/acpi-asus-wmi-kmod`](port/sysutils/acpi-asus-wmi-kmod):
 
 ```sh
 cd port/sysutils/acpi-asus-wmi-kmod
 sudo make install clean
 ```
 
-To ensure `/boot/modules/acpi_asus_wmi.ko` is loaded instead of `/boot/kernel/acpi_asus_wmi.ko`, add `/boot/modules/acpi_asus_wmi.ko` to `kld_list` in `/etc/rc.conf` (or set `acpi_asus_wmi_load="YES"` and `acpi_asus_wmi_name="/boot/modules/acpi_asus_wmi.ko"` in `/boot/loader.conf`).
+Or install a prebuilt `.pkg` from [GitHub Releases](https://github.com/skynet-core/acpi-asus-wmi/releases):
+
+```sh
+sudo pkg add acpi-asus-wmi-kmod-*.pkg
+```
+
+To load `/boot/modules/acpi_asus_wmi.ko` at boot instead of the base kernel's `/boot/kernel/acpi_asus_wmi.ko`, add it to `kld_list` in `/etc/rc.conf`:
+
+```sh
+sudo sysrc kld_list+="/boot/modules/acpi_asus_wmi.ko"
+```
+
+Alternatively, configure `/boot/loader.conf`:
+
+```ini
+acpi_asus_wmi_load="YES"
+acpi_asus_wmi_name="/boot/modules/acpi_asus_wmi.ko"
+```
+
+If the base kernel module is already loaded, replace it in the live session:
+
+```sh
+sudo kldunload acpi_asus_wmi
+sudo kldload /boot/modules/acpi_asus_wmi.ko
+```
+
+## User-Space Configuration (Command Line)
+
+The driver is configured at runtime via FreeBSD `sysctl(8)` OIDs under `dev.acpi_asus_wmi.0.*` (and `dev.asus_kbd_hid.0.*` for N-KEY USB HID models), plus FreeBSD's `backlight(8)` interface under `/dev/backlight/`.
+
+### Discovering Available Controls
+
+Only controls supported by your laptop's ACPI DSDT / EC firmware are created at attach time. List all available OIDs, descriptions, and current values:
+
+```sh
+sysctl -d dev.acpi_asus_wmi.0
+sysctl dev.acpi_asus_wmi.0
+```
+
+On N-KEY USB HID models (`0x0b05:0x19b6` and siblings), also inspect the HID keyboard child:
+
+```sh
+sysctl dev.asus_kbd_hid.0
+```
+
+### Keyboard Backlight (`sysctl` & `backlight(8)`)
+
+#### Via `sysctl(8)`
+
+Adjust brightness between `0` (off) and `3` (maximum):
+
+```sh
+# Read current brightness (0..3)
+sysctl -n dev.acpi_asus_wmi.0.kbd_backlight
+
+# Set brightness to medium (0=off, 1=low, 2=medium, 3=high)
+sudo sysctl dev.acpi_asus_wmi.0.kbd_backlight=2
+```
+
+On USB N-KEY HID models, `dev.acpi_asus_wmi.0.kbd_backlight` and `dev.asus_kbd_hid.0.kbd_backlight` mirror each other.
+
+#### Via `backlight(8)`
+
+The driver registers a kernel `backlight(9)` device at `/dev/backlight/asus_kbd<N>` (USB HID models) or `/dev/backlight/acpi_asus_wmi<N>` (legacy WMI models), where `<N>` matches the global `backlight` unit index (for example `asus_kbd1` when a GPU panel registers `backlight0`).
+
+Levels are mapped to hardware steps `0..3` using percentages `{0, 33, 66, 100}`:
+
+```sh
+# Find your keyboard backlight device
+ls -l /dev/backlight/
+
+# Show info, query brightness, and adjust via percentage
+KBD_BL=$(ls /dev/backlight/asus_kbd* 2>/dev/null | head -n 1)
+backlight -f "$KBD_BL" -i
+backlight -f "$KBD_BL"
+backlight -f "$KBD_BL" 66
+backlight -f "$KBD_BL" incr 33
+backlight -f "$KBD_BL" decr 33
+```
+
+#### Non-Root Access to `/dev/backlight/*`
+
+On FreeBSD, `/dev/backlight/backlight*` defaults to `crw-rw---- root video`. Add your user to the `video` group for passwordless non-root access to `backlight(8)` and `backlight(9)`:
+
+```sh
+sudo pw groupmod video -m "$USER"
+```
+
+If your system overrides device permissions, add a `devfs` rule in `/etc/devfs.rules`:
+
+```ini
+[localrules=10]
+add path 'backlight/*' mode 0660 group video
+```
+
+Enable the ruleset and reload `devfs`:
+
+```sh
+sudo sysrc devfs_system_ruleset="localrules"
+sudo service devfs restart
+```
+
+### Thermal Profiles & Hardware Sensors
+
+Read live EC temperatures, fan speeds, AC status, and lid/tablet orientation:
+
+```sh
+sysctl \
+  dev.acpi_asus_wmi.0.cpu_temp \
+  dev.acpi_asus_wmi.0.gpu_temp \
+  dev.acpi_asus_wmi.0.cpu_fan_rpm \
+  dev.acpi_asus_wmi.0.gpu_fan_rpm \
+  dev.acpi_asus_wmi.0.ac_status \
+  dev.acpi_asus_wmi.0.tablet_mode
+```
+
+Switch the firmware thermal policy (`0` = Default/Balanced, `1` = Overboost/Turbo, `2` = Silent):
+
+```sh
+sudo sysctl dev.acpi_asus_wmi.0.throttle_thermal_policy=2
+```
+
+> **Note:** Changing `throttle_thermal_policy` resets active custom fan curves (`fan_curve.*_enable=0`) so EC automatic fan control matches the newly selected thermal profile. Re-apply custom fan curves afterward if desired.
+
+### Custom Fan Curves
+
+If supported by firmware, `dev.acpi_asus_wmi.0.fan_curve.{cpu,gpu,mid}` nodes are created automatically.
+
+1. Inspect the factory default curve for the active thermal profile:
+
+   ```sh
+   sysctl -n dev.acpi_asus_wmi.0.fan_curve.cpu_default
+   sysctl -n dev.acpi_asus_wmi.0.fan_curve.gpu_default
+   ```
+
+2. Format and validation rules:
+   - Exactly **8 comma-separated `temp:pwm` pairs** (e.g. `30:0,45:10,55:25,65:40,75:60,85:80,95:95,100:100`).
+   - Temperature values: `0..120` °C; PWM duty cycle values: `0..100` %.
+   - Both temperatures and PWM percentages must be **monotonically non-decreasing** (`t[i] >= t[i-1]` and `pwm[i] >= pwm[i-1]`). Invalid input fails with `EINVAL` and preserves the previous curve.
+
+3. Apply a custom curve (writing to `fan_curve.<fan>` immediately programs the EC and sets `*_enable=1`):
+
+   ```sh
+   sudo sysctl 'dev.acpi_asus_wmi.0.fan_curve.cpu=30:0,45:10,55:25,65:40,75:60,85:80,95:95,100:100'
+   sudo sysctl 'dev.acpi_asus_wmi.0.fan_curve.gpu=30:0,45:10,55:25,65:40,75:60,85:80,95:95,100:100'
+   ```
+
+4. Disable a custom curve and restore that fan to EC automatic control (other enabled custom fan curves are preserved):
+
+   ```sh
+   sudo sysctl dev.acpi_asus_wmi.0.fan_curve.cpu_enable=0
+   ```
+
+### Battery Charge Limit, PPT Power Limits & GPU Controls
+
+```sh
+# Cap battery charge at 80% to preserve battery health (valid: 40..100)
+sudo sysctl dev.acpi_asus_wmi.0.charge_control_end_threshold=80
+
+# AMD PPT sustained / short-boost wattage and current limits (model-dependent)
+sudo sysctl dev.acpi_asus_wmi.0.ppt_pl1_spl=35
+sudo sysctl dev.acpi_asus_wmi.0.ppt_pl2_sppt=45
+sudo sysctl dev.acpi_asus_wmi.0.ppt_edc=90
+sudo sysctl dev.acpi_asus_wmi.0.ppt_tdc=60
+
+# GPU & display controls (model-dependent)
+sudo sysctl dev.acpi_asus_wmi.0.nv_whisper_mode=1
+sudo sysctl dev.acpi_asus_wmi.0.dgpu_disable=0
+sudo sysctl dev.acpi_asus_wmi.0.boot_sound=0
+```
+
+> **Note:** ASUS WMI write-only controls (`throttle_thermal_policy`, `charge_control_end_threshold`, `nv_whisper_mode`, `ppt_*`, `nv_dynamic_boost`, `nv_temp_target`) do not support firmware readback in DSDT; reading those sysctls returns the last value written by the driver (`-1` for `ppt_*`, `nv_dynamic_boost`, and `nv_temp_target` until first set, `100` for `charge_control_end_threshold`, `0` for `throttle_thermal_policy` / `nv_whisper_mode`).
+
+### Hardware Hotkey Handling (`handle_keys`)
+
+By default (`dev.acpi_asus_wmi.0.handle_keys=1`), the kernel module reacts to Fn hotkeys automatically (adjusting keyboard brightness on `0xc4`/`0xc5`, cycling `throttle_thermal_policy` on `Fn+F5` / `0xae`, toggling the touchpad on `0x6b`, and cycling TUF RGB mode on `0xb3`) while still forwarding key events to `evdev(4)` and `devd(8)`.
+
+To let a desktop environment, Wayland compositor, or custom daemon handle those hotkeys without the kernel acting on them simultaneously, set:
+
+```sh
+sudo sysctl dev.acpi_asus_wmi.0.handle_keys=0
+```
+
+### Persisting Settings Across Reboots
+
+Add desired defaults to `/etc/sysctl.conf`:
+
+```ini
+# /etc/sysctl.conf
+dev.acpi_asus_wmi.0.charge_control_end_threshold=80
+dev.acpi_asus_wmi.0.throttle_thermal_policy=2
+dev.acpi_asus_wmi.0.boot_sound=0
+dev.acpi_asus_wmi.0.kbd_backlight=1
+```
+
+When `/boot/modules/acpi_asus_wmi.ko` is listed in `kld_list` in `/etc/rc.conf`, FreeBSD's `/etc/rc.d/sysctl_lastload` automatically applies these settings after the module attaches during boot.
+
+### Sysctl Reference (`dev.acpi_asus_wmi.0.*`)
+
+| OID | Access | Range / Format | Description |
+|---|---|---|---|
+| `handle_keys` | RW | `0..1` | `1` = kernel handles Fn hotkeys directly, `0` = user-space handles |
+| `kbd_backlight` | RW | `0..3` | Keyboard LED brightness (`0` off .. `3` max; WMI or N-KEY HID bridge) |
+| `throttle_thermal_policy` | RW | `0..2` | `0` = balanced, `1` = overboost/turbo, `2` = silent |
+| `charge_control_end_threshold` | RW | `40..100` | Battery charge end threshold (%) |
+| `cpu_fan_rpm` / `gpu_fan_rpm` / `mid_fan_rpm` | R | `int` | Live fan speed in RPM |
+| `cpu_temp` / `gpu_temp` | R | `int` | Live EC temperature in °C |
+| `fan_curve.{cpu,gpu,mid}` | RW | 8 × `temp:pwm` | Custom fan curve (`0..120` °C, `0..100` %, non-decreasing) |
+| `fan_curve.{cpu,gpu,mid}_default` | R | 8 × `temp:pwm` | Factory default curve for the active thermal policy |
+| `fan_curve.{cpu,gpu,mid}_enable` | RW | `0..1` | `0` = EC auto fan curve, `1` = custom fan curve active |
+| `ppt_pl1_spl` / `ppt_pl2_sppt` | RW | `5..150` | CPU sustained (SPL) / short boost (SPPT) power limit in W |
+| `ppt_edc` / `ppt_tdc` | RW | `10..250` | AMD electrical / thermal design current limit in A |
+| `nv_whisper_mode` | RW | `0..1` | NVIDIA WhisperMode (`0` off, `1` on) |
+| `nv_dynamic_boost` / `nv_temp_target` | RW | `0..50` / `75..87` | NVIDIA Dynamic Boost (W) / thermal target (°C) |
+| `dgpu_disable` / `gpu_mux_mode` | RW | `0..1` | Discrete GPU disable (`1` disabled) / MUX (`0` dGPU, `1` Optimus) |
+| `egpu_connected` / `egpu_status` / `egpu_enable` | R / RW | `0..1` | ROG XG Mobile connection, readiness, and enable state |
+| `tablet_mode` | R | `0..3` | `0` laptop, `1` tablet, `2` tent, `3` stand |
+| `ac_status` | R | `0..2` | `0` battery, `1` AC barrel, `2` USB Type-C |
+| `panel_od` / `mini_led_mode` / `boot_sound` | RW | `0..1` / `0..2` / `0..1` | Panel overdrive, mini-LED mode, ROG boot chime |
+| `wlan` / `bluetooth` / `touchpad` / `touchpad_led` | RW | `0..1` | Radio / touchpad device toggles |
+
+## Using the Driver in User-Space Software
+
+User-space tools, status bars, fan daemons, and desktop compositors can integrate with `acpi_asus_wmi` through four standard FreeBSD interfaces:
+
+1. **`sysctlbyname(3)`** — reading telemetry and writing configuration from C, Rust, Go, or Python.
+2. **`backlight(9)` ioctls** (`/dev/backlight/asus_kbd*`) — unprivileged keyboard brightness control (for users in `video`).
+3. **`evdev(4)`** — key and `SW_TABLET_MODE` switch events for Wayland/X11 compositors and hotkey daemons.
+4. **`devd(8)`** — root-level system hooks on ACPI hardware notifications.
+
+### 1. Reading & Writing via `sysctlbyname(3)`
+
+#### C Example (`sysctlbyname(3)`)
+
+```c
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <err.h>
+#include <stdio.h>
+#include <string.h>
+
+int
+main(void)
+{
+	int rpm = 0, profile = 2;
+	size_t len = sizeof(rpm);
+
+	/* Read integer telemetry */
+	if (sysctlbyname("dev.acpi_asus_wmi.0.cpu_fan_rpm", &rpm, &len,
+	    NULL, 0) != 0)
+		err(1, "sysctlbyname cpu_fan_rpm");
+	printf("CPU fan: %d RPM\n", rpm);
+
+	/* Write thermal policy (requires root privileges) */
+	if (sysctlbyname("dev.acpi_asus_wmi.0.throttle_thermal_policy",
+	    NULL, NULL, &profile, sizeof(profile)) != 0)
+		err(1, "sysctlbyname throttle_thermal_policy");
+
+	/* Read a custom fan curve string */
+	char curve[128] = {0};
+	len = sizeof(curve);
+	if (sysctlbyname("dev.acpi_asus_wmi.0.fan_curve.cpu", curve, &len,
+	    NULL, 0) == 0)
+		printf("CPU curve: %s\n", curve);
+
+	return (0);
+}
+```
+
+Compile on FreeBSD with `cc -Wall -Wextra -o asus_ctl asus_ctl.c`.
+
+#### Python 3 Example (`ctypes` zero-dependency helper)
+
+Ideal for status-bar modules (such as Waybar or Polybar) or monitoring scripts:
+
+```python
+#!/usr/bin/env python3
+import ctypes
+import ctypes.util
+import json
+import os
+
+libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+libc.sysctlbyname.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+]
+libc.sysctlbyname.restype = ctypes.c_int
+
+
+def sysctl_get_int(name: str) -> int:
+    val = ctypes.c_int()
+    size = ctypes.c_size_t(ctypes.sizeof(val))
+    rc = libc.sysctlbyname(name.encode(), ctypes.byref(val), ctypes.byref(size), None, 0)
+    if rc != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno), name)
+    return val.value
+
+
+def sysctl_set_int(name: str, value: int) -> None:
+    val = ctypes.c_int(value)
+    rc = libc.sysctlbyname(name.encode(), None, None, ctypes.byref(val), ctypes.sizeof(val))
+    if rc != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno), name)
+
+
+if __name__ == "__main__":
+    data = {
+        "cpu_temp": sysctl_get_int("dev.acpi_asus_wmi.0.cpu_temp"),
+        "cpu_fan_rpm": sysctl_get_int("dev.acpi_asus_wmi.0.cpu_fan_rpm"),
+        "profile": sysctl_get_int("dev.acpi_asus_wmi.0.throttle_thermal_policy"),
+    }
+    print(json.dumps(data))
+```
+
+### 2. Controlling Keyboard Backlight via `backlight(9)` ioctls
+
+Applications running as a member of the `video` group can query and change keyboard brightness without root using `<sys/backlight.h>` on `/dev/backlight/asus_kbd*`:
+
+```c
+#include <sys/backlight.h>
+#include <sys/ioctl.h>
+#include <err.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+
+int
+main(void)
+{
+	struct backlight_info info;
+	struct backlight_props props;
+	int fd;
+
+	fd = open("/dev/backlight/asus_kbd1", O_RDWR);
+	if (fd < 0)
+		err(1, "open /dev/backlight/asus_kbd1");
+
+	if (ioctl(fd, BACKLIGHTGETINFO, &info) != 0)
+		err(1, "BACKLIGHTGETINFO");
+	if (ioctl(fd, BACKLIGHTGETSTATUS, &props) != 0)
+		err(1, "BACKLIGHTGETSTATUS");
+
+	printf("Device: %s (type=%d), brightness=%u%%\n",
+	    info.name, info.type, props.brightness);
+
+	/* Supported levels: 0, 33, 66, 100 */
+	props.brightness = 66;
+	if (ioctl(fd, BACKLIGHTUPDATESTATUS, &props) != 0)
+		err(1, "BACKLIGHTUPDATESTATUS");
+
+	close(fd);
+	return (0);
+}
+```
+
+### 3. Handling Hotkeys & Tablet Mode via `evdev(4)`
+
+When built with `EVDEV_SUPPORT=1` (the default), the module registers two input devices:
+
+- **`ASUS WMI device`** (`acpi_asus_wmi0`): WMI hotkeys plus `EV_SW` / `SW_TABLET_MODE` switch reporting on 2-in-1 ROG Flow laptops.
+- **`ASUS N-KEY Keyboard Backlight`** (`asus_kbd_hid0`): USB HID Fn hotkeys.
+
+Key/switch events exposed to Wayland, X11, and `libinput`:
+
+| Firmware Code | `evdev` Event | Key / Action |
+|---|---|---|
+| `0xc4` / `0xc5` | `KEY_KBDILLUMUP` / `KEY_KBDILLUMDOWN` | Keyboard backlight up / down |
+| `0xae` | `KEY_FN_F5` | Fan / thermal performance profile (`Fn+F5`) |
+| `0x38` | `KEY_PROG3` (`XF86Launch3`) | ROG / Armoury Crate key |
+| `0xb3` | `KEY_PROG4` (`XF86Launch4`) | Aura lighting mode key |
+| `0x6b` | `KEY_TOUCHPAD_TOGGLE` | Touchpad toggle |
+| `0x7c` / `0x82` / `0x88` | `KEY_MICMUTE` / `KEY_CAMERA` / `KEY_RFKILL` | Mic mute / camera / radio toggle |
+| `0xbd` / `0xfa` | `KEY_PROG2` + `SW_TABLET_MODE` (`EV_SW`) | Lid flip / 360° convertible tablet-mode transition |
+
+Inspect live events from user space:
+
+```sh
+sudo libinput debug-events
+```
+
+Example compositor integration (e.g. Hyprland when `dev.acpi_asus_wmi.0.handle_keys=0`):
+
+```ini
+bindel = , XF86KbdBrightnessUp,   exec, backlight -f /dev/backlight/asus_kbd1 incr 33
+bindel = , XF86KbdBrightnessDown, exec, backlight -f /dev/backlight/asus_kbd1 decr 33
+bind   = , XF86Launch3,           exec, notify-send "ROG Key" "Profile: $(sysctl -n dev.acpi_asus_wmi.0.throttle_thermal_policy)"
+```
+
+### 4. Reacting to Firmware Events via `devd(8)`
+
+`acpi_asus_wmi` emits ACPI user notifications under `system "ACPI"`, `subsystem "ASUS"` with `notify` set to the hex event code. Create `/usr/local/etc/devd/asus-wmi.conf`:
+
+```text
+# Cycle custom desktop alert when Fn+F5 (0xae) switches thermal policy
+notify 10 {
+	match "system"		"ACPI";
+	match "subsystem"	"ASUS";
+	match "notify"		"0xae";
+	action "logger -t asus-wmi 'Thermal profile changed to '$(sysctl -n dev.acpi_asus_wmi.0.throttle_thermal_policy)";
+};
+
+# Disable touchpad automatically when folded into tablet/tent/stand mode (0xbd / 0xfa)
+notify 10 {
+	match "system"		"ACPI";
+	match "subsystem"	"ASUS";
+	match "notify"		"(0xbd|0xfa)";
+	action "mode=$(sysctl -n dev.acpi_asus_wmi.0.tablet_mode); sysctl dev.acpi_asus_wmi.0.touchpad=$((mode == 0 ? 1 : 0))";
+};
+```
+
+Reload `devd(8)`:
+
+```sh
+sudo service devd restart
+```
 
 ## Documentation & Tests
 
@@ -55,7 +477,7 @@ To ensure `/boot/modules/acpi_asus_wmi.ko` is loaded instead of `/boot/kernel/ac
 
 - **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**:
   - `lint-and-unit-tests`: runs `shellcheck` on `tests/test_module.sh` and compiles/runs [`tests/unit_tests.c`](tests/unit_tests.c) under AddressSanitizer + UndefinedBehaviorSanitizer.
-  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`EVDEV_SUPPORT=1`, `WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -C`, and builds/verifies the `.pkg` with `stage check-plist stage-qa package`.
+  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`EVDEV_SUPPORT=1`, `WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -AC`, and builds/verifies the `.pkg` with `stage check-plist stage-qa package`.
 - **Semantic Release ([`.github/workflows/release.yml`](.github/workflows/release.yml))**:
   - Triggered on every push / merged PR to `main` using [Conventional Commits](https://www.conventionalcommits.org/):
     - `feat!:` or `BREAKING CHANGE:` -> **major** bump
