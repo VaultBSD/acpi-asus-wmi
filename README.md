@@ -519,7 +519,7 @@ sudo service devd restart
 |---|---|---|---|
 | `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **59/59 PASS** (count is hardware dependent) | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
 | `GENERIC-KASAN` | Instrumented (`__asan_`) | **59/59 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
-| `GENERIC-KMSAN` | Instrumented (`__msan_`) | **58/58 PASS** | No MSan report attributable to the module, `WITNESS` + `INVARIANTS` clean. Run with `debug.kmsan.panic_on_violation=0` because the base kernel's ZFS/GEOM path (`zio_data_alloc` -> `g_disk_start`) and `net80211`/`iwlwifi` trigger MSan reports of their own (booted with `if_iwlwifi` blocklisted) |
+| `GENERIC-KMSAN` | Instrumented (`__msan_`) | **59/59 PASS** | No MSan report attributable to the module, `WITNESS` + `INVARIANTS` clean. Run with `debug.kmsan.panic_on_violation=0` because the base kernel's ZFS/GEOM path (`zio_data_alloc` -> `g_disk_start`) and `net80211`/`iwlwifi` trigger MSan reports of their own (booted with `if_iwlwifi` blocklisted) |
 
 ## CI & Semantic Releases
 
