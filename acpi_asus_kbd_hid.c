@@ -138,6 +138,7 @@ asus_kbd_hid_set_brightness(uint32_t level)
 struct asus_kbd_hid_softc {
 	device_t		dev;
 	struct sx		sx;
+	struct sysctl_ctx_list	sysctl_ctx;
 	struct mtx		q_mtx;
 	struct task		key_task;
 	uint8_t			pending_keys[ASUS_KBD_PENDING_QSIZE];
@@ -399,13 +400,17 @@ asus_kbd_hid_sysctl(SYSCTL_HANDLER_ARGS)
 
 	sx_xlock(&sc->sx);
 	arg = (int)sc->brightness;
+	sx_xunlock(&sc->sx);
+
+	/* No lock across the user copy, which may fault and sleep. */
 	error = sysctl_handle_int(oidp, &arg, 0, req);
-	if (error == 0 && req->newptr != NULL) {
-		if (arg < 0 || arg > 3)
-			error = EINVAL;
-		else
-			error = asus_kbd_hw_set_brightness(sc, (uint32_t)arg);
-	}
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (arg < 0 || arg > 3)
+		return (EINVAL);
+
+	sx_xlock(&sc->sx);
+	error = asus_kbd_hw_set_brightness(sc, (uint32_t)arg);
 	sx_xunlock(&sc->sx);
 
 	return (error);
@@ -474,6 +479,12 @@ asus_kbd_hid_attach(device_t dev)
 	int error;
 
 	sc->dev = dev;
+	/*
+	 * Private sysctl context: the device one is only freed after the
+	 * softc, so a handler could race with detach.  Freed in detach
+	 * before any lock is destroyed (this also drains running handlers).
+	 */
+	sysctl_ctx_init(&sc->sysctl_ctx);
 	sx_init(&sc->sx, "asus_kbd_hid");
 	mtx_init(&sc->q_mtx, "asus_kbd_q", NULL, MTX_DEF);
 	TASK_INIT(&sc->key_task, 0, asus_kbd_key_task, sc);
@@ -507,7 +518,7 @@ asus_kbd_hid_attach(device_t dev)
 		device_printf(dev, "Initial backlight set failed: %d\n", error);
 	sx_xunlock(&sc->sx);
 
-	SYSCTL_ADD_PROC(device_get_sysctl_ctx(dev),
+	SYSCTL_ADD_PROC(&sc->sysctl_ctx,
 	    SYSCTL_CHILDREN(device_get_sysctl_tree(dev)), OID_AUTO,
 	    "kbd_backlight", CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE,
 	    sc, 0, asus_kbd_hid_sysctl, "I",
@@ -567,6 +578,7 @@ fail_mem:
 	free(sc->feat_buf, M_ASUS_KBD_HID);
 	sc->feat_buf = NULL;
 fail_locks:
+	(void)sysctl_ctx_free(&sc->sysctl_ctx);
 	mtx_destroy(&sc->q_mtx);
 	sx_destroy(&sc->sx);
 	return (error);
@@ -576,6 +588,10 @@ static int
 asus_kbd_hid_detach(device_t dev)
 {
 	struct asus_kbd_hid_softc *sc = device_get_softc(dev);
+
+	/* Drain sysctl handlers first; EBUSY leaves the device intact. */
+	if (sysctl_ctx_free(&sc->sysctl_ctx) != 0)
+		return (EBUSY);
 
 	asus_kbd_hid_unregister(dev);
 

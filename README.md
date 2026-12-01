@@ -164,6 +164,28 @@ sudo sysctl dev.acpi_asus_wmi.0.throttle_thermal_policy=2
 
 > **Note:** Changing `throttle_thermal_policy` resets active custom fan curves (`fan_curve.*_enable=0`) so EC automatic fan control matches the newly selected thermal profile. Re-apply custom fan curves afterward if desired.
 
+The accepted values are advertised read-only in `throttle_thermal_policy_choices` (e.g. `0 1 2`). Anything else (for example `=99`) fails with `EINVAL` and the hardware is left untouched. The firmware only reports presence of the policy device (not the active policy), so reads return the last value written by software.
+
+The software-requested policy is saved by the driver and re-applied in `DEVICE_RESUME` (ASUS firmware commonly falls back to balanced across suspend); enabled custom fan curves are rewritten afterwards.
+
+#### `devd(8)` event on every policy change
+
+The driver emits a `devctl(4)` notification whenever the policy changes (Fn+F5 / ROG hotkey with `handle_keys=1`, a successful `sysctl` write, or restore on resume), so userland power daemons stay in sync without polling:
+
+```text
+!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x01
+```
+
+`notify` is the new policy: `0x00` balanced, `0x01` performance/overboost, `0x02` silent. Rejected writes emit nothing. Watch it with:
+
+```sh
+nc -U /var/run/devd.pipe
+```
+
+A sample rule lives in [`devd/asus_wmi.conf`](devd/asus_wmi.conf) (copy to `/usr/local/etc/devd/`), and the interface is documented in [`acpi_asus_wmi.4`](acpi_asus_wmi.4).
+
+> **Note:** The driver deliberately does not touch `hw.acpi.cpu.cx_lowest`; idle states and platform thermal policy are independent and policy decisions belong in userland. `performance_degraded` / `performance_inhibited` sysctls are **not** exported because no ASUS WMI `DSTS` device exposes thermal-throttling or turbo-inhibit state (nothing is fabricated; consumers must treat absence as "no information").
+
 ### Custom Fan Curves
 
 If supported by firmware, `dev.acpi_asus_wmi.0.fan_curve.{cpu,gpu,mid}` nodes are created automatically.
@@ -243,7 +265,8 @@ When `/boot/modules/acpi_asus_wmi.ko` is listed in `kld_list` in `/etc/rc.conf`,
 |---|---|---|---|
 | `handle_keys` | RW | `0..1` | `1` = kernel handles Fn hotkeys directly, `0` = user-space handles |
 | `kbd_backlight` | RW | `0..3` | Keyboard LED brightness (`0` off .. `3` max; WMI or N-KEY HID bridge) |
-| `throttle_thermal_policy` | RW | `0..2` | `0` = balanced, `1` = overboost/turbo, `2` = silent |
+| `throttle_thermal_policy` | RW | `0..2` | `0` = balanced, `1` = overboost/turbo, `2` = silent (emits a `devd` `THERMAL_POLICY` event, restored on resume) |
+| `throttle_thermal_policy_choices` | R | string | Space separated list of accepted policies, e.g. `0 1 2` |
 | `charge_control_end_threshold` | RW | `40..100` | Battery charge end threshold (%) |
 | `cpu_fan_rpm` / `gpu_fan_rpm` / `mid_fan_rpm` | R | `int` | Live fan speed in RPM |
 | `cpu_temp` / `gpu_temp` | R | `int` | Live EC temperature in °C |
@@ -468,6 +491,17 @@ notify 10 {
 };
 ```
 
+Thermal policy changes additionally arrive as a dedicated, race-free event carrying the new policy (see [`devd/asus_wmi.conf`](devd/asus_wmi.conf)):
+
+```text
+notify 100 {
+	match "system"		"ACPI";
+	match "subsystem"	"ASUS-WMI";
+	match "type"		"THERMAL_POLICY";
+	action "logger -t asus-wmi 'thermal policy $notify'";
+};
+```
+
 Reload `devd(8)`:
 
 ```sh
@@ -483,9 +517,9 @@ sudo service devd restart
 
 | Kernel | `acpi_asus_wmi.ko` | Result | Notes |
 |---|---|---|---|
-| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **43/43 PASS** | Auto-loaded via `kld_list`, SDDM -> Hyprland autologin verified |
-| `GENERIC-KASAN` | Instrumented (`__asan_`) | **43/43 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
-| `GENERIC-KMSAN` | Instrumented (`__msan_`) | **43/43 PASS** | `debug.kmsan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean (booted with `if_iwlwifi` blocklisted due to base `net80211`/`iwlwifi` MSan panic) |
+| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **58/58 PASS** | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
+| `GENERIC-KASAN` | Instrumented (`__asan_`) | **58/58 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
+| `GENERIC-KMSAN` | Instrumented (`__msan_`) | **58/58 PASS** | No MSan report attributable to the module, `WITNESS` + `INVARIANTS` clean. Run with `debug.kmsan.panic_on_violation=0` because the base kernel's ZFS/GEOM path (`zio_data_alloc` -> `g_disk_start`) and `net80211`/`iwlwifi` trigger MSan reports of their own (booted with `if_iwlwifi` blocklisted) |
 
 ## CI & Semantic Releases
 

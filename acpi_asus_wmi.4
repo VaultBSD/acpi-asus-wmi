@@ -1,0 +1,137 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Vasyl Zaichenko
+.\"
+.Dd November 30, 2026
+.Dt ACPI_ASUS_WMI 4
+.Os
+.Sh NAME
+.Nm acpi_asus_wmi
+.Nd ASUS ACPI-WMI hotkey, thermal policy and platform control driver
+.Sh SYNOPSIS
+To load the driver as a module at boot time, place the following line in
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+acpi_asus_wmi_load="YES"
+.Ed
+.Sh DESCRIPTION
+The
+.Nm
+driver controls features of ASUS laptops through the ASUS ACPI-WMI
+management interface.
+It also bridges the ASUS N-KEY USB keyboard backlight.
+.Pp
+Controls are exported as
+.Xr sysctl 8
+variables below
+.Va dev.acpi_asus_wmi.0 .
+Only the controls that the firmware reports as present are created.
+.Ss Thermal policy
+.Bl -tag -width indent
+.It Va throttle_thermal_policy
+Read-write.
+Selects the platform thermal policy:
+.Bl -tag -compact -offset indent -width 2n
+.It 0
+balanced
+.It 1
+performance (ASUS
+.Dq overboost
+or turbo)
+.It 2
+low-power (ASUS
+.Dq silent )
+.El
+.Pp
+Values outside
+.Va throttle_thermal_policy_choices
+are rejected with
+.Er EINVAL
+before the hardware is touched.
+The firmware offers no read-back of the active policy, so reads return the
+last policy written by software.
+Changing the policy also returns custom fan curves to the EC automatic mode.
+.It Va throttle_thermal_policy_choices
+Read-only, space separated list of the accepted values, for example
+.Dq 0 1 2 .
+.El
+.Pp
+The policy selected by software is saved by the driver and re-applied when
+the system resumes, because the firmware frequently falls back to the
+balanced policy across a suspend cycle.
+Custom fan curves that were enabled are rewritten afterwards.
+.Pp
+The driver does not read or modify
+.Va hw.acpi.cpu.cx_lowest ;
+idle states and platform thermal policy are independent.
+Policy decisions belong to userland, for example a power daemon reacting to
+the events described below.
+.Sh DEVD EVENTS
+Whenever the thermal policy changes the driver emits a
+.Xr devctl 4
+notification, which
+.Xr devd 8
+delivers as:
+.Bd -literal -offset indent
+!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x01
+.Ed
+.Pp
+The
+.Va notify
+value is the new policy in hexadecimal:
+.Li 0x00 ,
+.Li 0x01
+or
+.Li 0x02 .
+An event is generated once for each of:
+.Bl -bullet -compact
+.It
+the Fn+F5 / ROG hotkey, when
+.Va handle_keys
+is set;
+.It
+a successful write to
+.Va throttle_thermal_policy ;
+.It
+the policy being restored on resume.
+.El
+.Pp
+Rejected writes generate no event.
+The notification is sent without any driver lock held.
+.Pp
+A sample rule is installed as
+.Pa devd/asus_wmi.conf
+in the source distribution and may be copied to
+.Pa /usr/local/etc/devd/ :
+.Bd -literal -offset indent
+notify 100 {
+	match "system"		"ACPI";
+	match "subsystem"	"ASUS-WMI";
+	match "type"		"THERMAL_POLICY";
+	action "logger -t asus-wmi 'thermal policy $notify'";
+};
+.Ed
+.Pp
+Programs may also read the events directly from
+.Pa /var/run/devd.pipe
+or
+.Pa /var/run/devd.seqpacket.pipe .
+.Sh PERFORMANCE DEGRADED AND INHIBITED STATE
+No ASUS WMI device identifier that reports thermal throttling or turbo
+inhibition is known, so the driver does not export
+.Va performance_degraded
+or
+.Va performance_inhibited .
+Those variables are never fabricated; a consumer must treat their absence as
+.Dq no information .
+.Sh SEE ALSO
+.Xr devctl 4 ,
+.Xr devd.conf 5 ,
+.Xr devd 8 ,
+.Xr sysctl 8
+.Sh AUTHORS
+The original driver was written by
+.An Alexander Motin Aq Mt mav@FreeBSD.org .
+Thermal policy events and resume handling were added by
+.An Vasyl Zaichenko .

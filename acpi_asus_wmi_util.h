@@ -30,13 +30,16 @@
 #define	_ACPI_ASUS_WMI_UTIL_H_
 
 #ifdef _KERNEL
+#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/errno.h>
+#include <sys/systm.h>
 #else
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #endif
 
 #define	ASUS_FAN_CURVE_POINTS		8
@@ -45,6 +48,78 @@
 #define	ASUS_FAN_CURVE_MAX_TEMP		120U
 #define	ASUS_FAN_CURVE_MAX_PWM		100U
 #define	ASUS_KBD_MAX_LEVEL		3U
+
+/*
+ * Vendor-neutral thermal/platform policy.  The numeric values are the ones
+ * understood by the ASUS WMI THROTTLE_THERMAL_POLICY device (DEVS), and
+ * they are deliberately kept independent from any sysctl or devctl glue so
+ * that a generic platform_profile backend can reuse them unchanged.
+ */
+enum asus_thermal_policy {
+	ASUS_TTP_BALANCED = 0,
+	ASUS_TTP_PERFORMANCE = 1,		/* ASUS "overboost" / turbo */
+	ASUS_TTP_LOW_POWER = 2,			/* ASUS "silent" */
+	ASUS_TTP_COUNT
+};
+
+/* Bitmask of policies accepted by the firmware, bit N == policy N. */
+#define	ASUS_TTP_ALL_CHOICES		((1U << ASUS_TTP_COUNT) - 1U)
+
+/* Size of the "notify=0xNN" devctl payload and of the choices string. */
+#define	ASUS_TTP_NOTIFY_LEN		24
+#define	ASUS_TTP_CHOICES_LEN		(2 * ASUS_TTP_COUNT + 1)
+
+static inline bool
+asus_ttp_valid(uint32_t policy, uint32_t choices)
+{
+
+	return (policy < ASUS_TTP_COUNT && (choices & (1U << policy)) != 0);
+}
+
+/*
+ * Next supported policy after @cur (wrapping around); @cur if @choices has
+ * no other member.
+ */
+static inline uint32_t
+asus_ttp_next(uint32_t cur, uint32_t choices)
+{
+	uint32_t i, cand;
+
+	for (i = 1; i <= ASUS_TTP_COUNT; i++) {
+		cand = (cur + i) % ASUS_TTP_COUNT;
+		if (asus_ttp_valid(cand, choices))
+			return (cand);
+	}
+	return (cur);
+}
+
+/* Render the devctl(4) data string: "notify=0xNN". */
+static inline void
+asus_ttp_format_notify(char *buf, size_t buflen, uint32_t policy)
+{
+
+	snprintf(buf, buflen, "notify=0x%02x", (unsigned int)(policy & 0xffU));
+}
+
+/* Render the choices bitmask as a space separated list: "0 1 2". */
+static inline void
+asus_ttp_format_choices(char *buf, size_t buflen, uint32_t choices)
+{
+	size_t len = 0;
+	uint32_t i;
+
+	if (buflen == 0)
+		return;
+	buf[0] = '\0';
+	for (i = 0; i < ASUS_TTP_COUNT; i++) {
+		if ((choices & (1U << i)) == 0)
+			continue;
+		if (len + 2 + (len != 0 ? 1 : 0) > buflen)
+			break;
+		len += (size_t)snprintf(buf + len, buflen - len, "%s%u",
+		    len != 0 ? " " : "", (unsigned int)i);
+	}
+}
 
 static const uint32_t asus_kbd_backlight_levels[] = { 0, 33, 66, 100 };
 

@@ -99,6 +99,7 @@ struct acpi_asus_wmi_softc {
 	device_t		wmi_dev;
 	const char		*notify_guid;
 	struct sysctl_ctx_list	*sysctl_ctx;
+	struct sysctl_ctx_list	sysctl_ctx_store;
 	struct sysctl_oid	*sysctl_tree;
 	int			dsts_id;
 	int			handle_keys;
@@ -108,7 +109,11 @@ struct acpi_asus_wmi_softc {
 	struct cdev		*kbd_bkl;
 	uint32_t		kbd_bkl_level;
 	uint32_t		tuf_rgb_mode;
-	uint32_t		ttp_mode;
+	uint32_t		ttp_mode;	/* last policy requested by sw */
+	uint32_t		ttp_choices;	/* policies the firmware accepts */
+	bool			ttp_present;	/* THROTTLE_THERMAL_POLICY probed */
+	bool			ttp_valid;	/* ttp_mode was explicitly set */
+	char			ttp_choices_str[ASUS_TTP_CHOICES_LEN];
 	int			rsoc;
 	int			whisper_mode;
 	int			ppt_pl1_spl;
@@ -571,7 +576,7 @@ static int	acpi_asus_wmi_fan_curve_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_asus_wmi_fan_curve_def_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS);
 static int	acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc,
-		    int idx, int arg);
+		    int idx, int arg, bool *ttp_changed);
 static int	acpi_asus_wmi_sysctl_get(struct acpi_asus_wmi_softc *sc,
 		    int idx, int *outval);
 static int	acpi_asus_wmi_evaluate_method5(device_t wmi_dev, int method,
@@ -691,6 +696,53 @@ asus_fan_curve_write_hw(struct acpi_asus_wmi_softc *sc, enum asus_fan_id fan)
 	    ASUS_WMI_METHODID_DEVS, dev_id, a1, a2, a3, a4, NULL));
 }
 
+/*
+ * Thermal policy backend.  Everything below is independent from the sysctl,
+ * hotkey and devctl glue so that it can later be registered as a backend of
+ * a generic platform_profile framework with a minimal diff.
+ *
+ * asus_wmi_policy_set() must be called with the ACPI serial lock held and
+ * never emits notifications itself; callers emit them via
+ * asus_wmi_policy_notify() after dropping the lock.
+ */
+static int
+asus_wmi_policy_set(struct acpi_asus_wmi_softc *sc, uint32_t policy)
+{
+	UINT32 ret = 0;
+	int error;
+
+	ACPI_SERIAL_ASSERT(asus_wmi);
+
+	if (!sc->ttp_present)
+		return (ENXIO);
+	if (!asus_ttp_valid(policy, sc->ttp_choices))
+		return (EINVAL);
+	error = acpi_wpi_asus_set_devstate(sc,
+	    ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY, policy, &ret);
+	if (error != 0)
+		return (error);
+	if (ret != 1) {
+		device_printf(sc->dev,
+		    "firmware rejected thermal policy %u (retval %#x)\n",
+		    policy, ret);
+		return (EIO);
+	}
+	sc->ttp_mode = policy;
+	sc->ttp_valid = true;
+	return (0);
+}
+
+/* Tell devd(8) (and thus userland power daemons) about a policy change. */
+static void
+asus_wmi_policy_notify(uint32_t policy)
+{
+	char buf[ASUS_TTP_NOTIFY_LEN];
+
+	/* devctl_notify() allocates M_NOWAIT; no locks may be held anyway. */
+	asus_ttp_format_notify(buf, sizeof(buf), policy);
+	devctl_notify("ACPI", "ASUS-WMI", "THERMAL_POLICY", buf);
+}
+
 static int
 asus_fan_curve_set_ttp(struct acpi_asus_wmi_softc *sc, uint32_t mode)
 {
@@ -698,16 +750,29 @@ asus_fan_curve_set_ttp(struct acpi_asus_wmi_softc *sc, uint32_t mode)
 
 	ACPI_SERIAL_ASSERT(asus_wmi);
 
-	if (mode > 2)
-		return (EINVAL);
-	error = acpi_wpi_asus_set_devstate(sc,
-	    ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY, mode, NULL);
+	error = asus_wmi_policy_set(sc, mode);
 	if (error != 0)
 		return (error);
-	sc->ttp_mode = mode;
+	/* The EC reverts to its factory fan curves on a policy change. */
 	for (int f = 0; f < ASUS_FAN_COUNT; f++)
 		sc->fan_curves[f].enabled = false;
 	return (0);
+}
+
+/* Advance to the next supported policy.  Returns the new one in *newp. */
+static int
+asus_wmi_policy_cycle(struct acpi_asus_wmi_softc *sc, uint32_t *newp)
+{
+	uint32_t next;
+	int error;
+
+	ACPI_SERIAL_ASSERT(asus_wmi);
+
+	next = asus_ttp_next(sc->ttp_mode, sc->ttp_choices);
+	error = asus_fan_curve_set_ttp(sc, next);
+	if (error == 0)
+		*newp = next;
+	return (error);
 }
 
 static void
@@ -807,6 +872,7 @@ acpi_asus_wmi_attach(device_t dev)
 	struct sysctl_oid *fc_tree;
 	UINT32 val;
 	int i, code;
+	const char *notify_guid;
 	bool have_kbd_bkl_wmi = false;
 	bool any_fan_curve = false;
 
@@ -815,6 +881,14 @@ acpi_asus_wmi_attach(device_t dev)
 	sc = device_get_softc(dev);
 	sc->dev = dev;
 	sc->wmi_dev = device_get_parent(dev);
+	/*
+	 * Use a private sysctl context rather than the device one: the device
+	 * context is only torn down after the softc has been released, which
+	 * would let a sysctl handler race with detach.  Detach frees this
+	 * context first (draining in-flight handlers).
+	 */
+	sysctl_ctx_init(&sc->sysctl_ctx_store);
+	sc->sysctl_ctx = &sc->sysctl_ctx_store;
 	sc->handle_keys = 1;
 	sc->rsoc = 100;
 	sc->ppt_pl1_spl = -1;
@@ -851,22 +925,18 @@ next:
 		return (EINVAL);
 	}
 
-	/* Find proper notify GUID and install event handler. */
+	/*
+	 * Find the proper notify GUID.  The event handler itself is installed
+	 * last, once the softc, sysctls and evdev are fully initialised.
+	 */
 	if (ACPI_WMI_PROVIDES_GUID_STRING(sc->wmi_dev,
 	    ACPI_ASUS_WMI_EVENT_GUID))
-		sc->notify_guid = ACPI_ASUS_WMI_EVENT_GUID;
+		notify_guid = ACPI_ASUS_WMI_EVENT_GUID;
 	else if (ACPI_WMI_PROVIDES_GUID_STRING(sc->wmi_dev,
 	    ACPI_EEEPC_WMI_EVENT_GUID))
-		sc->notify_guid = ACPI_EEEPC_WMI_EVENT_GUID;
+		notify_guid = ACPI_EEEPC_WMI_EVENT_GUID;
 	else
-		sc->notify_guid = NULL;
-	if (sc->notify_guid != NULL) {
-		if (ACPI_FAILURE(ACPI_WMI_INSTALL_EVENT_HANDLER(sc->wmi_dev,
-		    sc->notify_guid, acpi_asus_wmi_notify, dev)))
-			sc->notify_guid = NULL;
-	}
-	if (sc->notify_guid == NULL)
-		device_printf(dev, "Could not install event handler!\n");
+		notify_guid = NULL;
 
 	/* Initialize WMI firmware interface. */
 	val = 0;
@@ -887,7 +957,6 @@ next:
 
 	asus_wmi_singleton = sc;
 
-	sc->sysctl_ctx = device_get_sysctl_ctx(dev);
 	sc->sysctl_tree = device_get_sysctl_tree(dev);
 	SYSCTL_ADD_INT(sc->sysctl_ctx,
 	    SYSCTL_CHILDREN(sc->sysctl_tree), OID_AUTO,
@@ -923,6 +992,25 @@ next:
 			if ((val & ASUS_WMI_DSTS_PRESENCE_BIT) == 0)
 				continue;
 			break;
+		}
+
+		if (acpi_asus_wmi_sysctls[i].kind == ASUS_SYSCTL_TTP) {
+			/*
+			 * The firmware offers no capability query for the
+			 * thermal policy (DSTS only reports presence), so the
+			 * choices are the policies verified to be accepted by
+			 * the DEVS method.
+			 */
+			sc->ttp_present = true;
+			sc->ttp_choices = ASUS_TTP_ALL_CHOICES;
+			asus_ttp_format_choices(sc->ttp_choices_str,
+			    sizeof(sc->ttp_choices_str), sc->ttp_choices);
+			SYSCTL_ADD_STRING(sc->sysctl_ctx,
+			    SYSCTL_CHILDREN(sc->sysctl_tree), OID_AUTO,
+			    "throttle_thermal_policy_choices", CTLFLAG_RD,
+			    sc->ttp_choices_str, 0,
+			    "Supported throttle thermal policies "
+			    "(0 - balanced, 1 - performance, 2 - low-power)");
 		}
 
 		if (acpi_asus_wmi_sysctls[i].rdonly) {
@@ -994,7 +1082,7 @@ next:
 	}
 
 #ifdef EVDEV_SUPPORT
-	if (sc->notify_guid != NULL) {
+	if (notify_guid != NULL) {
 		sc->evdev = evdev_alloc();
 		evdev_set_name(sc->evdev, device_get_desc(dev));
 		evdev_set_phys(sc->evdev, device_get_nameunit(dev));
@@ -1028,6 +1116,15 @@ next:
 		}
 	}
 
+	/* Everything the notify handler touches is ready; go live. */
+	if (notify_guid != NULL) {
+		if (ACPI_SUCCESS(ACPI_WMI_INSTALL_EVENT_HANDLER(sc->wmi_dev,
+		    notify_guid, acpi_asus_wmi_notify, dev)))
+			sc->notify_guid = notify_guid;
+	}
+	if (sc->notify_guid == NULL)
+		device_printf(dev, "Could not install event handler!\n");
+
 	return (0);
 }
 
@@ -1038,6 +1135,27 @@ acpi_asus_wmi_detach(device_t dev)
 
 	ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
 
+	/*
+	 * Remove all OIDs and wait for in-flight handlers to finish before
+	 * anything is torn down.  Fails (EBUSY) only if an OID is still in
+	 * use, in which case the device stays fully functional.
+	 */
+	if (sysctl_ctx_free(&sc->sysctl_ctx_store) != 0) {
+		device_printf(dev, "sysctl context is busy\n");
+		return (EBUSY);
+	}
+
+	/* Stop sources of events: no new notify callbacks after this. */
+	if (sc->notify_guid != NULL) {
+		ACPI_WMI_REMOVE_EVENT_HANDLER(sc->wmi_dev, sc->notify_guid);
+		sc->notify_guid = NULL;
+	}
+
+	/*
+	 * Unpublish the singleton so that the HID bridge can not reach this
+	 * softc any more.  Everything that dereferences it does so under the
+	 * same lock, hence no user remains once this returns.
+	 */
 	ACPI_SERIAL_BEGIN(asus_wmi);
 	if (asus_wmi_singleton == sc)
 		asus_wmi_singleton = NULL;
@@ -1046,11 +1164,6 @@ acpi_asus_wmi_detach(device_t dev)
 	if (sc->kbd_bkl != NULL) {
 		backlight_destroy(sc->kbd_bkl);
 		sc->kbd_bkl = NULL;
-	}
-
-	if (sc->notify_guid != NULL) {
-		ACPI_WMI_REMOVE_EVENT_HANDLER(sc->wmi_dev, sc->notify_guid);
-		sc->notify_guid = NULL;
 	}
 #ifdef EVDEV_SUPPORT
 	if (sc->evdev != NULL) {
@@ -1082,14 +1195,53 @@ static int
 acpi_asus_wmi_resume(device_t dev)
 {
 	struct acpi_asus_wmi_softc *sc = device_get_softc(dev);
+	UINT32 val;
+	uint32_t policy = 0;
+	bool reapplied = false;
+	int error;
 
-	if (sc->kbd_bkl != NULL) {
-		ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
-		ACPI_SERIAL_BEGIN(asus_wmi);
+	ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
+
+	ACPI_SERIAL_BEGIN(asus_wmi);
+	if (sc->kbd_bkl != NULL)
 		acpi_wpi_asus_set_devstate(sc, ASUS_WMI_DEVID_KBD_BACKLIGHT,
 		    kbd_bkl_level_to_devstate(sc->kbd_bkl_level), NULL);
-		ACPI_SERIAL_END(asus_wmi);
+
+	/*
+	 * ASUS firmware commonly falls back to the balanced policy across
+	 * suspend.  Re-apply what software last requested (if anything), then
+	 * restore any custom fan curves, which the policy write resets.
+	 * The DSTS method only reports presence of the policy device, not
+	 * the active policy, so the best verification available is the DEVS
+	 * return value plus a DSTS presence check.
+	 */
+	if (sc->ttp_present && sc->ttp_valid) {
+		policy = sc->ttp_mode;
+		error = asus_wmi_policy_set(sc, policy);
+		if (error == 0) {
+			reapplied = true;
+			val = 0;
+			if (acpi_wpi_asus_get_devstate(sc,
+			    ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY,
+			    &val) != 0 ||
+			    (val & ASUS_WMI_DSTS_PRESENCE_BIT) == 0)
+				device_printf(dev, "thermal policy device "
+				    "not responding after resume\n");
+			for (int f = 0; f < ASUS_FAN_COUNT; f++) {
+				if (sc->fan_curves[f].enabled &&
+				    asus_fan_curve_write_hw(sc, f) != 0)
+					sc->fan_curves[f].enabled = false;
+			}
+		} else
+			device_printf(dev,
+			    "failed to restore thermal policy %u: %d\n",
+			    policy, error);
 	}
+	ACPI_SERIAL_END(asus_wmi);
+
+	/* Let userland resynchronise with the (restored) policy. */
+	if (reapplied)
+		asus_wmi_policy_notify(policy);
 
 	return (0);
 }
@@ -1098,6 +1250,8 @@ static int
 acpi_asus_wmi_sysctl(SYSCTL_HANDLER_ARGS)
 {
 	struct acpi_asus_wmi_softc *sc;
+	uint32_t policy = 0;
+	bool ttp_changed = false;
 	int arg;
 	int error;
 	int idx;
@@ -1108,13 +1262,25 @@ acpi_asus_wmi_sysctl(SYSCTL_HANDLER_ARGS)
 	idx = oidp->oid_arg2;
 	arg = 0;
 
+	/*
+	 * Do not hold the ACPI serial lock across sysctl_handle_int(): it
+	 * copies to/from user memory, which may fault and sleep.
+	 */
 	ACPI_SERIAL_BEGIN(asus_wmi);
 	error = acpi_asus_wmi_sysctl_get(sc, idx, &arg);
+	ACPI_SERIAL_END(asus_wmi);
 	if (error == 0)
 		error = sysctl_handle_int(oidp, &arg, 0, req);
-	if (error == 0 && req->newptr != NULL)
-		error = acpi_asus_wmi_sysctl_set(sc, idx, arg);
-	ACPI_SERIAL_END(asus_wmi);
+	if (error == 0 && req->newptr != NULL) {
+		ACPI_SERIAL_BEGIN(asus_wmi);
+		error = acpi_asus_wmi_sysctl_set(sc, idx, arg, &ttp_changed);
+		if (ttp_changed)
+			policy = sc->ttp_mode;
+		ACPI_SERIAL_END(asus_wmi);
+		/* Notify only once all locks have been dropped. */
+		if (error == 0 && ttp_changed)
+			asus_wmi_policy_notify(policy);
+	}
 
 	return (error);
 }
@@ -1162,6 +1328,8 @@ acpi_asus_wmi_fan_curve_sysctl(SYSCTL_HANDLER_ARGS)
 	struct asus_fan_curve *fc;
 	uint8_t new_temp[ASUS_FAN_CURVE_POINTS];
 	uint8_t new_pwm[ASUS_FAN_CURVE_POINTS];
+	uint8_t old_temp[ASUS_FAN_CURVE_POINTS];
+	uint8_t old_pwm[ASUS_FAN_CURVE_POINTS];
 	char buf[128];
 	int error;
 
@@ -1179,25 +1347,28 @@ acpi_asus_wmi_fan_curve_sysctl(SYSCTL_HANDLER_ARGS)
 		return (ENODEV);
 	}
 	format_fan_curve(buf, sizeof(buf), fc->temp, fc->pwm);
-	error = sysctl_handle_string(oidp, buf, sizeof(buf), req);
-	if (error == 0 && req->newptr != NULL) {
-		error = asus_fan_curve_parse(buf, new_temp, new_pwm);
-		if (error == 0) {
-			uint8_t old_temp[ASUS_FAN_CURVE_POINTS];
-			uint8_t old_pwm[ASUS_FAN_CURVE_POINTS];
+	ACPI_SERIAL_END(asus_wmi);
 
-			memcpy(old_temp, fc->temp, sizeof(old_temp));
-			memcpy(old_pwm, fc->pwm, sizeof(old_pwm));
-			memcpy(fc->temp, new_temp, sizeof(new_temp));
-			memcpy(fc->pwm, new_pwm, sizeof(new_pwm));
-			error = asus_fan_curve_write_hw(sc, fan);
-			if (error == 0) {
-				fc->enabled = true;
-			} else {
-				memcpy(fc->temp, old_temp, sizeof(old_temp));
-				memcpy(fc->pwm, old_pwm, sizeof(old_pwm));
-			}
-		}
+	/* User copy happens without the ACPI serial lock held. */
+	error = sysctl_handle_string(oidp, buf, sizeof(buf), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+
+	error = asus_fan_curve_parse(buf, new_temp, new_pwm);
+	if (error != 0)
+		return (error);
+
+	ACPI_SERIAL_BEGIN(asus_wmi);
+	memcpy(old_temp, fc->temp, sizeof(old_temp));
+	memcpy(old_pwm, fc->pwm, sizeof(old_pwm));
+	memcpy(fc->temp, new_temp, sizeof(new_temp));
+	memcpy(fc->pwm, new_pwm, sizeof(new_pwm));
+	error = asus_fan_curve_write_hw(sc, fan);
+	if (error == 0) {
+		fc->enabled = true;
+	} else {
+		memcpy(fc->temp, old_temp, sizeof(old_temp));
+		memcpy(fc->pwm, old_pwm, sizeof(old_pwm));
 	}
 	ACPI_SERIAL_END(asus_wmi);
 
@@ -1253,39 +1424,46 @@ acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS)
 		return (ENODEV);
 	}
 	val = fc->enabled ? 1 : 0;
+	ACPI_SERIAL_END(asus_wmi);
+
+	/* User copy happens without the ACPI serial lock held. */
 	error = sysctl_handle_int(oidp, &val, 0, req);
-	if (error == 0 && req->newptr != NULL) {
-		if (val != 0 && val != 1) {
-			error = EINVAL;
-		} else if (val == 1) {
-			error = asus_fan_curve_write_hw(sc, fan);
-			if (error == 0)
-				fc->enabled = true;
-		} else {
-			bool keep_other[ASUS_FAN_COUNT];
-			uint32_t prof;
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (val != 0 && val != 1)
+		return (EINVAL);
 
-			for (int f = 0; f < ASUS_FAN_COUNT; f++)
-				keep_other[f] = (f != (int)fan) &&
-				    sc->fan_curves[f].enabled;
+	ACPI_SERIAL_BEGIN(asus_wmi);
+	if (val == 1) {
+		error = asus_fan_curve_write_hw(sc, fan);
+		if (error == 0)
+			fc->enabled = true;
+	} else {
+		bool keep_other[ASUS_FAN_COUNT];
+		uint32_t prof;
 
-			/*
-			 * Re-applying the thermal policy returns EC fan
-			 * control to factory automatic curves.
-			 */
-			error = asus_fan_curve_set_ttp(sc, sc->ttp_mode);
-			if (error == 0) {
-				prof = sc->ttp_mode < ASUS_FAN_CURVE_PROFILES ?
-				    sc->ttp_mode : 0;
-				memcpy(fc->temp, fc->def_temp[prof],
-				    ASUS_FAN_CURVE_POINTS);
-				memcpy(fc->pwm, fc->def_pwm[prof],
-				    ASUS_FAN_CURVE_POINTS);
-				for (int f = 0; f < ASUS_FAN_COUNT; f++) {
-					if (keep_other[f] &&
-					    asus_fan_curve_write_hw(sc, f) == 0)
-						sc->fan_curves[f].enabled = true;
-				}
+		for (int f = 0; f < ASUS_FAN_COUNT; f++)
+			keep_other[f] = (f != (int)fan) &&
+			    sc->fan_curves[f].enabled;
+
+		/*
+		 * Re-applying the thermal policy returns EC fan control to
+		 * factory automatic curves.  If no policy was ever set, fall
+		 * back to the balanced one; this is a re-apply, so no devctl
+		 * notification is generated.
+		 */
+		error = asus_fan_curve_set_ttp(sc, sc->ttp_mode);
+		if (error == 0) {
+			prof = sc->ttp_mode < ASUS_FAN_CURVE_PROFILES ?
+			    sc->ttp_mode : 0;
+			memcpy(fc->temp, fc->def_temp[prof],
+			    ASUS_FAN_CURVE_POINTS);
+			memcpy(fc->pwm, fc->def_pwm[prof],
+			    ASUS_FAN_CURVE_POINTS);
+			for (int f = 0; f < ASUS_FAN_COUNT; f++) {
+				if (keep_other[f] &&
+				    asus_fan_curve_write_hw(sc, f) == 0)
+					sc->fan_curves[f].enabled = true;
 			}
 		}
 	}
@@ -1384,7 +1562,8 @@ acpi_asus_wmi_sysctl_get(struct acpi_asus_wmi_softc *sc, int idx, int *outval)
 }
 
 static int
-acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg)
+acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg,
+    bool *ttp_changed)
 {
 	uint32_t dev_id = acpi_asus_wmi_sysctls[idx].dev_id;
 	int min_v = acpi_asus_wmi_sysctls[idx].min_val;
@@ -1404,9 +1583,13 @@ acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg)
 		return (acpi_wpi_asus_set_devstate(sc, dev_id, (UINT32)arg,
 		    NULL));
 	case ASUS_SYSCTL_TTP:
+		/* Validated against the firmware choices before any write. */
 		if (arg < min_v || arg > max_v)
 			return (EINVAL);
-		return (asus_fan_curve_set_ttp(sc, (uint32_t)arg));
+		error = asus_fan_curve_set_ttp(sc, (uint32_t)arg);
+		if (error == 0)
+			*ttp_changed = true;
+		return (error);
 	case ASUS_SYSCTL_RSOC:
 		if (arg < min_v || arg > max_v)
 			return (EINVAL);
@@ -1525,6 +1708,8 @@ static void
 acpi_asus_wmi_handle_event(struct acpi_asus_wmi_softc *sc, int code)
 {
 	UINT32 val;
+	uint32_t policy;
+	int error;
 
 	if (code != 0) {
 		acpi_UserNotify("ASUS", ACPI_ROOT_OBJECT, code);
@@ -1581,10 +1766,13 @@ acpi_asus_wmi_handle_event(struct acpi_asus_wmi_softc *sc, int code)
 		}
 		/* Throttle thermal policy control. */
 		if (code == 0xae) {
+			policy = 0;
 			ACPI_SERIAL_BEGIN(asus_wmi);
-			asus_fan_curve_set_ttp(sc,
-			    sc->ttp_mode >= 2 ? 0 : sc->ttp_mode + 1);
+			error = asus_wmi_policy_cycle(sc, &policy);
 			ACPI_SERIAL_END(asus_wmi);
+			/* Emitted without any lock held. */
+			if (error == 0)
+				asus_wmi_policy_notify(policy);
 		}
 		/* TUF laptop RGB mode control. */
 		if (code == 0xb3) {
@@ -1788,16 +1976,18 @@ int
 asus_wmi_cycle_throttle_policy(void)
 {
 	struct acpi_asus_wmi_softc *sc;
-	uint32_t next;
+	uint32_t policy = 0;
 	int error = ENODEV;
 
 	ACPI_SERIAL_BEGIN(asus_wmi);
 	sc = asus_wmi_singleton;
-	if (sc != NULL) {
-		next = sc->ttp_mode >= 2 ? 0 : sc->ttp_mode + 1;
-		error = asus_fan_curve_set_ttp(sc, next);
-	}
+	if (sc != NULL)
+		error = asus_wmi_policy_cycle(sc, &policy);
 	ACPI_SERIAL_END(asus_wmi);
+
+	/* Emitted without any lock held. */
+	if (error == 0)
+		asus_wmi_policy_notify(policy);
 
 	return (error);
 }
