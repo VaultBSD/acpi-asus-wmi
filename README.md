@@ -512,6 +512,7 @@ sudo service devd restart
 
 - DSDT findings: [`docs/dsdt-gv301qe.md`](docs/dsdt-gv301qe.md)
 - Automated verification script: [`tests/test_module.sh`](tests/test_module.sh)
+- Running it on the KASAN/KMSAN kernels (including how to bypass the base-kernel KMSAN ZFS panic): [`docs/sanitizer-testing.md`](docs/sanitizer-testing.md), unattended harness [`tests/san_boot_test.rc`](tests/san_boot_test.rc)
 
 ### Verified Kernels (ASUS ROG Flow X13 GV301QE, FreeBSD 15.1-RELEASE-p7)
 
