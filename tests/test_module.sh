@@ -35,6 +35,23 @@ check_sysctl_range() {
 }
 
 # hidbus children attach asynchronously after kldload; poll for an OID.
+# devd(8) can lag several seconds behind the kernel after bursts of newbus
+# events (for instance a module reload), so poll the captured stream for a
+# line instead of sleeping for a fixed time.
+wait_for_line() {
+	_f=$1
+	_pat=$2
+	_t=${3:-15}
+	while [ "$_t" -gt 0 ]; do
+		if grep -q "$_pat" "$_f"; then
+			return 0
+		fi
+		sleep 1
+		_t=$((_t - 1))
+	done
+	return 1
+}
+
 wait_sysctl() {
 	oid="$1"
 	tries=$(($2 * 10))
@@ -190,13 +207,15 @@ done
 # rejected writes (devd.pipe is a stream socket, devd.seqpacket.pipe is not
 # readable with nc(1)).
 DEVD_OUT=$(mktemp)
-timeout 8 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
+sleep 3
+timeout 30 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
 NC_PID=$!
 sleep 1
-sysctl "$TTP=2" >/dev/null
-sysctl "$TTP=1" >/dev/null
-sysctl "$TTP=0" >/dev/null
+for v in 2 1 0; do
+	sysctl "$TTP=$v" >/dev/null 2>&1 || log_fail "$TTP=$v write failed"
+done
 sysctl "$TTP=99" >/dev/null 2>&1 || true
+wait_for_line "$DEVD_OUT" "type=THERMAL_POLICY notify=0x00$" 15 || true
 sleep 1
 kill "$NC_PID" 2>/dev/null || true
 wait "$NC_PID" 2>/dev/null || true
@@ -210,27 +229,31 @@ for val in 02 01 00; do
 done
 n=$(grep -c "type=THERMAL_POLICY" "$DEVD_OUT" || true)
 if [ "$n" = "3" ]; then
-	log_pass "no devd event for rejected policy write"
+	log_pass "exactly 3 THERMAL_POLICY events (none for the rejected write)"
 else
 	log_fail "expected 3 THERMAL_POLICY events, saw $n"
 fi
 rm -f "$DEVD_OUT"
 
-# DEVICE_RESUME must re-apply the software-requested policy and tell devd
-sysctl "$TTP=2" >/dev/null
+# DEVICE_RESUME must re-apply the software-requested policy and tell devd.
+# The policy is written before nc(1) connects, so the only possible source
+# of a notify=0x02 line is the resume path itself.
+sysctl "$TTP=2" >/dev/null 2>&1 || log_fail "$TTP=2 write failed"
 DEVD_OUT=$(mktemp)
-timeout 6 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
+sleep 3
+timeout 30 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
 NC_PID=$!
 sleep 1
 devctl suspend acpi_asus_wmi0
 devctl resume acpi_asus_wmi0
+wait_for_line "$DEVD_OUT" "type=THERMAL_POLICY notify=0x02$" 15 || true
 sleep 1
 kill "$NC_PID" 2>/dev/null || true
 wait "$NC_PID" 2>/dev/null || true
 if [ "$(sysctl -n "$TTP")" = "2" ]; then
-	log_pass "throttle_thermal_policy preserved across suspend/resume"
+	log_pass "throttle_thermal_policy reads back 2 after suspend/resume (software state)"
 else
-	log_fail "throttle_thermal_policy lost across suspend/resume"
+	log_fail "throttle_thermal_policy changed across suspend/resume"
 fi
 if grep -q "^!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x02\$" "$DEVD_OUT"; then
 	log_pass "resume re-applied policy and emitted devd event"
@@ -394,6 +417,8 @@ sysctl "$TTP=$ORIG_TTP" >/dev/null
 oid_count() {
 	vmstat -m | awk '$1 == "sysctloid" { print $2 }'
 }
+# A leak per reload would add at least 10 OIDs over the 10 cycles below, so
+# the small tolerance only absorbs unrelated OIDs created by the system.
 OIDS_BEFORE=$(oid_count)
 # Readers/writers hammer the OIDs while the module is repeatedly unloaded:
 # detach must drain in-flight handlers before the softc is released.
@@ -428,6 +453,33 @@ if [ "$((OIDS_AFTER - OIDS_BEFORE))" -le 4 ]; then
 	log_pass "no sysctl OID leak across reloads ($OIDS_BEFORE -> $OIDS_AFTER)"
 else
 	log_fail "sysctl OID leak across reloads ($OIDS_BEFORE -> $OIDS_AFTER)"
+fi
+
+# Right after a (dedicated) reload no policy was requested by software yet, so disabling a
+# fan curve forces the balanced policy: that is a real hardware change and
+# must be announced exactly once (a second disable is a plain re-apply).
+kldunload "$KLD_NAME"
+kldload "$MODULE_PATH"
+wait_sysctl dev.acpi_asus_wmi.0.cpu_fan_rpm 5 || log_fail "fresh reload failed"
+if sysctl -n dev.acpi_asus_wmi.0.fan_curve.cpu_enable >/dev/null 2>&1; then
+	DEVD_OUT=$(mktemp)
+	sleep 3
+	timeout 30 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
+	NC_PID=$!
+	sleep 1
+	sysctl dev.acpi_asus_wmi.0.fan_curve.cpu_enable=0 >/dev/null 2>&1 || true
+	sysctl dev.acpi_asus_wmi.0.fan_curve.cpu_enable=0 >/dev/null 2>&1 || true
+	wait_for_line "$DEVD_OUT" "type=THERMAL_POLICY notify=0x00$" 15 || true
+	sleep 1
+	kill "$NC_PID" 2>/dev/null || true
+	wait "$NC_PID" 2>/dev/null || true
+	n=$(grep -c "^!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x00\$" "$DEVD_OUT" || true)
+	if [ "$n" = "1" ]; then
+		log_pass "forced policy write on fresh load announced once"
+	else
+		log_fail "forced policy write announced $n times (expected 1)"
+	fi
+	rm -f "$DEVD_OUT"
 fi
 
 sysctl "$TTP=$ORIG_TTP" >/dev/null 2>&1 || true

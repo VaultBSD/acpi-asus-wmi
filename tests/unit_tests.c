@@ -4,6 +4,10 @@
  * Userspace ASan/UBSan unit tests for acpi_asus_wmi pure logic helpers.
  */
 
+#ifdef NDEBUG
+#error "unit tests rely on assert(); do not build with -DNDEBUG"
+#endif
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

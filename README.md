@@ -266,7 +266,7 @@ When `/boot/modules/acpi_asus_wmi.ko` is listed in `kld_list` in `/etc/rc.conf`,
 | `handle_keys` | RW | `0..1` | `1` = kernel handles Fn hotkeys directly, `0` = user-space handles |
 | `kbd_backlight` | RW | `0..3` | Keyboard LED brightness (`0` off .. `3` max; WMI or N-KEY HID bridge) |
 | `throttle_thermal_policy` | RW | `0..2` | `0` = balanced, `1` = overboost/turbo, `2` = silent (emits a `devd` `THERMAL_POLICY` event, restored on resume) |
-| `throttle_thermal_policy_choices` | R | string | Space separated list of accepted policies, e.g. `0 1 2` |
+| `throttle_thermal_policy_choices` | R | string | Space separated list of policies known to the driver (the firmware cannot be queried for a subset), e.g. `0 1 2` |
 | `charge_control_end_threshold` | RW | `40..100` | Battery charge end threshold (%) |
 | `cpu_fan_rpm` / `gpu_fan_rpm` / `mid_fan_rpm` | R | `int` | Live fan speed in RPM |
 | `cpu_temp` / `gpu_temp` | R | `int` | Live EC temperature in °C |
@@ -491,7 +491,7 @@ notify 10 {
 };
 ```
 
-Thermal policy changes additionally arrive as a dedicated, race-free event carrying the new policy (see [`devd/asus_wmi.conf`](devd/asus_wmi.conf)):
+Thermal policy changes additionally arrive as a dedicated event carrying the new policy (emitted after every successful write, including a write of the current value; events from concurrent changers may be delivered in a different order than the hardware applied them, so treat the latest `notify=` as a hint and re-read the sysctl if exact state matters) (see [`devd/asus_wmi.conf`](devd/asus_wmi.conf)):
 
 ```text
 notify 100 {
@@ -517,8 +517,8 @@ sudo service devd restart
 
 | Kernel | `acpi_asus_wmi.ko` | Result | Notes |
 |---|---|---|---|
-| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **58/58 PASS** | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
-| `GENERIC-KASAN` | Instrumented (`__asan_`) | **58/58 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
+| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **59/59 PASS** (count is hardware dependent) | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
+| `GENERIC-KASAN` | Instrumented (`__asan_`) | **59/59 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
 | `GENERIC-KMSAN` | Instrumented (`__msan_`) | **58/58 PASS** | No MSan report attributable to the module, `WITNESS` + `INVARIANTS` clean. Run with `debug.kmsan.panic_on_violation=0` because the base kernel's ZFS/GEOM path (`zio_data_alloc` -> `g_disk_start`) and `net80211`/`iwlwifi` trigger MSan reports of their own (booted with `if_iwlwifi` blocklisted) |
 
 ## CI & Semantic Releases

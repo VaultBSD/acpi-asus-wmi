@@ -53,8 +53,12 @@ The firmware offers no read-back of the active policy, so reads return the
 last policy written by software.
 Changing the policy also returns custom fan curves to the EC automatic mode.
 .It Va throttle_thermal_policy_choices
-Read-only, space separated list of the accepted values, for example
+Read-only, space separated list of the policies known to the driver, for
+example
 .Dq 0 1 2 .
+The firmware cannot be queried for a subset; a policy it rejects fails the
+write with
+.Er EIO .
 .El
 .Pp
 The policy selected by software is saved by the driver and re-applied when
@@ -68,7 +72,7 @@ idle states and platform thermal policy are independent.
 Policy decisions belong to userland, for example a power daemon reacting to
 the events described below.
 .Sh DEVD EVENTS
-Whenever the thermal policy changes the driver emits a
+Whenever the thermal policy is successfully written the driver emits a
 .Xr devctl 4
 notification, which
 .Xr devd 8
@@ -84,6 +88,9 @@ value is the new policy in hexadecimal:
 .Li 0x01
 or
 .Li 0x02 .
+An event is generated even when the written value equals the current one.
+Events caused by concurrent changers may be delivered in a different order
+than the hardware applied them; re-read the sysctl if the exact state matters.
 An event is generated once for each of:
 .Bl -bullet -compact
 .It
