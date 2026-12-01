@@ -62,7 +62,7 @@ enum asus_thermal_policy {
 	ASUS_TTP_COUNT
 };
 
-/* Bitmask of policies accepted by the firmware, bit N == policy N. */
+/* Bitmask of policies known to the driver, bit N == policy N. */
 #define	ASUS_TTP_ALL_CHOICES		((1U << ASUS_TTP_COUNT) - 1U)
 
 /* Size of the "notify=0xNN" devctl payload and of the choices string. */

@@ -998,8 +998,9 @@ next:
 			/*
 			 * The firmware offers no capability query for the
 			 * thermal policy (DSTS only reports presence), so the
-			 * choices are the policies verified to be accepted by
-			 * the DEVS method.
+			 * choices are the policies this driver knows about.
+			 * A policy the firmware rejects is reported as EIO
+			 * by asus_wmi_policy_set() (DEVS must return 1).
 			 */
 			sc->ttp_present = true;
 			sc->ttp_choices = ASUS_TTP_ALL_CHOICES;
@@ -1227,15 +1228,20 @@ acpi_asus_wmi_resume(device_t dev)
 			    (val & ASUS_WMI_DSTS_PRESENCE_BIT) == 0)
 				device_printf(dev, "thermal policy device "
 				    "not responding after resume\n");
-			for (int f = 0; f < ASUS_FAN_COUNT; f++) {
-				if (sc->fan_curves[f].enabled &&
-				    asus_fan_curve_write_hw(sc, f) != 0)
-					sc->fan_curves[f].enabled = false;
-			}
 		} else
 			device_printf(dev,
 			    "failed to restore thermal policy %u: %d\n",
 			    policy, error);
+	}
+	/*
+	 * Custom fan curves are lost with the EC state as well, whether or
+	 * not software ever chose a policy; write them back and stop
+	 * claiming a curve the hardware no longer has.
+	 */
+	for (int f = 0; f < ASUS_FAN_COUNT; f++) {
+		if (sc->fan_curves[f].enabled &&
+		    asus_fan_curve_write_hw(sc, f) != 0)
+			sc->fan_curves[f].enabled = false;
 	}
 	ACPI_SERIAL_END(asus_wmi);
 
@@ -1411,6 +1417,9 @@ acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS)
 	struct acpi_asus_wmi_softc *sc = (struct acpi_asus_wmi_softc *)oidp->oid_arg1;
 	enum asus_fan_id fan = (enum asus_fan_id)oidp->oid_arg2;
 	struct asus_fan_curve *fc;
+	uint32_t notify_policy = 0;
+	bool notify = false;
+	bool was_valid;
 	int val;
 	int error;
 
@@ -1424,6 +1433,7 @@ acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS)
 		return (ENODEV);
 	}
 	val = fc->enabled ? 1 : 0;
+	was_valid = sc->ttp_valid;
 	ACPI_SERIAL_END(asus_wmi);
 
 	/* User copy happens without the ACPI serial lock held. */
@@ -1442,18 +1452,25 @@ acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS)
 		bool keep_other[ASUS_FAN_COUNT];
 		uint32_t prof;
 
+
 		for (int f = 0; f < ASUS_FAN_COUNT; f++)
 			keep_other[f] = (f != (int)fan) &&
 			    sc->fan_curves[f].enabled;
 
 		/*
 		 * Re-applying the thermal policy returns EC fan control to
-		 * factory automatic curves.  If no policy was ever set, fall
-		 * back to the balanced one; this is a re-apply, so no devctl
-		 * notification is generated.
+		 * factory automatic curves.  If no policy was ever set, this
+		 * writes the balanced one, which may differ from what the
+		 * firmware booted with; that is a real policy change and is
+		 * announced after the lock is dropped.  A genuine re-apply of
+		 * a policy software already requested is not announced.
 		 */
 		error = asus_fan_curve_set_ttp(sc, sc->ttp_mode);
 		if (error == 0) {
+			if (!was_valid) {
+				notify = true;
+				notify_policy = sc->ttp_mode;
+			}
 			prof = sc->ttp_mode < ASUS_FAN_CURVE_PROFILES ?
 			    sc->ttp_mode : 0;
 			memcpy(fc->temp, fc->def_temp[prof],
@@ -1468,6 +1485,9 @@ acpi_asus_wmi_fan_curve_en_sysctl(SYSCTL_HANDLER_ARGS)
 		}
 	}
 	ACPI_SERIAL_END(asus_wmi);
+
+	if (notify)
+		asus_wmi_policy_notify(notify_policy);
 
 	return (error);
 }
@@ -1583,7 +1603,7 @@ acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg,
 		return (acpi_wpi_asus_set_devstate(sc, dev_id, (UINT32)arg,
 		    NULL));
 	case ASUS_SYSCTL_TTP:
-		/* Validated against the firmware choices before any write. */
+		/* Validated against the driver-known choices before any write. */
 		if (arg < min_v || arg > max_v)
 			return (EINVAL);
 		error = asus_fan_curve_set_ttp(sc, (uint32_t)arg);
