@@ -1,0 +1,63 @@
+#!/bin/sh
+#
+# PROVIDE: asus_san_test
+# REQUIRE: FILESYSTEMS
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# One-shot unattended acpi_asus_wmi test on a sanitizer kernel (flag file
+# /var/tmp/asus-san-run).  Writes /var/tmp/asus-san-<kern.ident>.log and then
+# reboots back into the default kernel (nextboot is one-shot).
+
+. /etc/rc.subr
+
+name="asus_san_test"
+rcvar="asus_san_test_enable"
+start_cmd="${name}_start"
+stop_cmd=":"
+
+asus_san_test_start()
+{
+	[ -e /var/tmp/asus-san-run ] || return 0
+	ident=$(/sbin/sysctl -n kern.ident)
+	case "$ident" in
+	*KMSAN*|*KASAN*) ;;
+	*) return 0 ;;
+	esac
+	dir=$(cat /var/tmp/asus-san-run)
+	[ -d "$dir" ] || return 0
+	rm -f /var/tmp/asus-san-run
+	# Base-kernel ZFS/GEOM paths trip KMSAN (uninitialised UMA memory in
+	# g_disk_start from zio_data_alloc); report instead of panicking and
+	# attribute reports to our module afterwards.
+	/sbin/sysctl debug.kmsan.panic_on_violation=0 debug.debugger_on_panic=0 \
+	    kern.panic_reboot_wait_time=5 >/dev/null 2>&1
+	(
+		# failsafe: never stay on the sanitizer kernel > 45 minutes
+		( sleep 2700; sync; /sbin/reboot -q ) &
+		log=/var/tmp/asus-san-${ident}.log
+		: > "$log"
+		{
+			echo "ident: ${ident}"
+			uname -a
+			sysctl debug.kasan.panic_on_violation=1 2>&1
+			sysctl debug.kmsan.panic_on_violation=0 debug.debugger_on_panic=0 2>&1
+			sleep 20
+			cd "$dir" || exit 1
+			MODULE_PATH=./acpi_asus_wmi.ko sh -x tests/test_module.sh
+			echo "TEST_EXIT=$?"
+			echo "=== dmesg tail ==="
+			dmesg | tail -150
+		} 2>&1 | while IFS= read -r line; do
+			printf '%s %s\n' "$(date +%T)" "$line" >> "$log"
+			sync
+		done
+		sync
+		sleep 5
+		/sbin/shutdown -r now "sanitizer test done"
+	) &
+}
+
+load_rc_config $name
+: "${asus_san_test_enable:=YES}"
+run_rc_command "$1"
