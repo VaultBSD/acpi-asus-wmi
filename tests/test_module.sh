@@ -34,6 +34,20 @@ check_sysctl_range() {
 	fi
 }
 
+# hidbus children attach asynchronously after kldload; poll for an OID.
+wait_sysctl() {
+	oid="$1"
+	tries=$(($2 * 10))
+	while [ "$tries" -gt 0 ]; do
+		if sysctl -n "$oid" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 0.1
+		tries=$((tries - 1))
+	done
+	return 1
+}
+
 cleanup_module() {
 	if kldstat -q -n "$KLD_NAME"; then
 		kldunload "$KLD_NAME" >/dev/null 2>&1 || true
@@ -145,6 +159,96 @@ else
 	log_pass "throttle_thermal_policy=5 rejected"
 fi
 sysctl "dev.acpi_asus_wmi.0.throttle_thermal_policy=$ORIG_TTP" >/dev/null
+
+# Supported thermal policies are advertised read-only and bounds-checked
+TTP="dev.acpi_asus_wmi.0.throttle_thermal_policy"
+CHOICES=$(sysctl -n "${TTP}_choices" 2>/dev/null || true)
+if [ "$CHOICES" = "0 1 2" ]; then
+	log_pass "throttle_thermal_policy_choices = '$CHOICES'"
+else
+	log_fail "throttle_thermal_policy_choices unexpected: '$CHOICES'"
+fi
+if sysctl "${TTP}_choices=1" >/dev/null 2>&1; then
+	log_fail "throttle_thermal_policy_choices must be read-only"
+else
+	log_pass "throttle_thermal_policy_choices is read-only"
+fi
+
+# Invalid writes must fail cleanly and leave the policy untouched
+sysctl "$TTP=1" >/dev/null
+for bad in 3 99 -1; do
+	if sysctl "$TTP=$bad" >/dev/null 2>&1; then
+		log_fail "$TTP=$bad should fail with EINVAL"
+	elif [ "$(sysctl -n "$TTP")" != "1" ]; then
+		log_fail "$TTP changed after rejected write of $bad"
+	else
+		log_pass "$TTP=$bad rejected, policy untouched"
+	fi
+done
+
+# devd(8) events: one THERMAL_POLICY line per successful write, none for
+# rejected writes (devd.pipe is a stream socket, devd.seqpacket.pipe is not
+# readable with nc(1)).
+DEVD_OUT=$(mktemp)
+timeout 8 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
+NC_PID=$!
+sleep 1
+sysctl "$TTP=2" >/dev/null
+sysctl "$TTP=1" >/dev/null
+sysctl "$TTP=0" >/dev/null
+sysctl "$TTP=99" >/dev/null 2>&1 || true
+sleep 1
+kill "$NC_PID" 2>/dev/null || true
+wait "$NC_PID" 2>/dev/null || true
+for val in 02 01 00; do
+	n=$(grep -c "^!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x$val\$" "$DEVD_OUT" || true)
+	if [ "$n" = "1" ]; then
+		log_pass "devd event THERMAL_POLICY notify=0x$val emitted once"
+	else
+		log_fail "devd event THERMAL_POLICY notify=0x$val seen $n times (expected 1)"
+	fi
+done
+n=$(grep -c "type=THERMAL_POLICY" "$DEVD_OUT" || true)
+if [ "$n" = "3" ]; then
+	log_pass "no devd event for rejected policy write"
+else
+	log_fail "expected 3 THERMAL_POLICY events, saw $n"
+fi
+rm -f "$DEVD_OUT"
+
+# DEVICE_RESUME must re-apply the software-requested policy and tell devd
+sysctl "$TTP=2" >/dev/null
+DEVD_OUT=$(mktemp)
+timeout 6 nc -U /var/run/devd.pipe >"$DEVD_OUT" 2>/dev/null &
+NC_PID=$!
+sleep 1
+devctl suspend acpi_asus_wmi0
+devctl resume acpi_asus_wmi0
+sleep 1
+kill "$NC_PID" 2>/dev/null || true
+wait "$NC_PID" 2>/dev/null || true
+if [ "$(sysctl -n "$TTP")" = "2" ]; then
+	log_pass "throttle_thermal_policy preserved across suspend/resume"
+else
+	log_fail "throttle_thermal_policy lost across suspend/resume"
+fi
+if grep -q "^!system=ACPI subsystem=ASUS-WMI type=THERMAL_POLICY notify=0x02\$" "$DEVD_OUT"; then
+	log_pass "resume re-applied policy and emitted devd event"
+else
+	log_fail "no THERMAL_POLICY devd event after resume"
+fi
+rm -f "$DEVD_OUT"
+sysctl "$TTP=$ORIG_TTP" >/dev/null
+
+# No firmware flag for performance degraded/inhibited is known: the OIDs
+# must be absent rather than fabricated.
+for oid in performance_degraded performance_inhibited; do
+	if sysctl -n "dev.acpi_asus_wmi.0.$oid" >/dev/null 2>&1; then
+		log_fail "dev.acpi_asus_wmi.0.$oid unexpectedly present"
+	else
+		log_pass "dev.acpi_asus_wmi.0.$oid absent"
+	fi
+done
 
 # Verify custom fan curves
 CPU_DEF=$(sysctl -n dev.acpi_asus_wmi.0.fan_curve.cpu_default)
@@ -259,21 +363,74 @@ P2=$!
 wait "$P1" "$P2"
 log_pass "concurrent sysctl stress loop completed"
 
-# 5x kldunload / kldload leak & UAF cycle test
+# Concurrent policy writers/readers (serialisation of DEVS/DSTS + softc)
+(
+	i=0
+	while [ "$i" -lt 20 ]; do
+		sysctl "$TTP=$((i % 3))" >/dev/null 2>&1 || true
+		i=$((i + 1))
+	done
+) &
+W1=$!
+(
+	i=0
+	while [ "$i" -lt 20 ]; do
+		sysctl "$TTP=$(((i + 1) % 3))" >/dev/null 2>&1 || true
+		sysctl dev.acpi_asus_wmi.0.fan_curve.cpu_enable >/dev/null 2>&1 || true
+		i=$((i + 1))
+	done
+) &
+W2=$!
+wait "$W1" "$W2"
+if [ "$(sysctl -n "$TTP")" -le 2 ]; then
+	log_pass "concurrent policy writers completed"
+else
+	log_fail "policy out of range after concurrent writers"
+fi
+sysctl "$TTP=$ORIG_TTP" >/dev/null
+
+# kldunload / kldload leak & UAF cycle test (sysctl OID allocations must be
+# fully released on detach)
+oid_count() {
+	vmstat -m | awk '$1 == "sysctloid" { print $2 }'
+}
+OIDS_BEFORE=$(oid_count)
+# Readers/writers hammer the OIDs while the module is repeatedly unloaded:
+# detach must drain in-flight handlers before the softc is released.
+STOP_FILE=$(mktemp -u)
+(
+	while [ ! -e "$STOP_FILE" ]; do
+		sysctl dev.acpi_asus_wmi.0 >/dev/null 2>&1 || true
+		sysctl dev.asus_kbd_hid.0 >/dev/null 2>&1 || true
+		sysctl "$TTP=1" >/dev/null 2>&1 || true
+	done
+) &
+R1=$!
 cycle=1
-while [ "$cycle" -le 5 ]; do
+while [ "$cycle" -le 10 ]; do
 	kldunload "$KLD_NAME"
 	kldload "$MODULE_PATH"
-	if ! sysctl -n dev.acpi_asus_wmi.0.cpu_fan_rpm >/dev/null 2>&1 || \
-	   ! sysctl -n dev.asus_kbd_hid.0.kbd_backlight >/dev/null 2>&1; then
+	if ! wait_sysctl dev.acpi_asus_wmi.0.cpu_fan_rpm 5 || \
+	   ! wait_sysctl dev.asus_kbd_hid.0.kbd_backlight 5; then
 		log_fail "reload cycle $cycle failed"
 		break
 	fi
 	cycle=$((cycle + 1))
 done
-if [ "$cycle" -gt 5 ]; then
-	log_pass "5x kldunload/kldload cycles succeeded"
+touch "$STOP_FILE"
+wait "$R1" || true
+rm -f "$STOP_FILE"
+if [ "$cycle" -gt 10 ]; then
+	log_pass "10x kldunload/kldload cycles succeeded"
 fi
+OIDS_AFTER=$(oid_count)
+if [ "$((OIDS_AFTER - OIDS_BEFORE))" -le 4 ]; then
+	log_pass "no sysctl OID leak across reloads ($OIDS_BEFORE -> $OIDS_AFTER)"
+else
+	log_fail "sysctl OID leak across reloads ($OIDS_BEFORE -> $OIDS_AFTER)"
+fi
+
+sysctl "$TTP=$ORIG_TTP" >/dev/null 2>&1 || true
 
 # Check new dmesg lines for ACPI, KASAN, KMSAN, WITNESS, panic, or LOR warnings
 DMESG_AFTER=$(dmesg | wc -l | tr -d ' ')

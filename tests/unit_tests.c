@@ -107,10 +107,74 @@ test_fan_curve_invalid(void)
 	    temp, pwm) == EINVAL);
 }
 
+static void
+test_thermal_policy(void)
+{
+	char buf[ASUS_TTP_NOTIFY_LEN];
+	char choices[ASUS_TTP_CHOICES_LEN];
+	uint32_t all = ASUS_TTP_ALL_CHOICES;
+
+	/* Policy enum is the ASUS wire format and must not drift. */
+	assert(ASUS_TTP_BALANCED == 0);
+	assert(ASUS_TTP_PERFORMANCE == 1);
+	assert(ASUS_TTP_LOW_POWER == 2);
+	assert(all == 0x7U);
+
+	/* Validation against the supported-choices bitmask. */
+	assert(asus_ttp_valid(0, all));
+	assert(asus_ttp_valid(1, all));
+	assert(asus_ttp_valid(2, all));
+	assert(!asus_ttp_valid(3, all));
+	assert(!asus_ttp_valid(99, all));
+	assert(!asus_ttp_valid(0xffffffffU, all));
+	assert(!asus_ttp_valid(1, 0x5U));
+	assert(asus_ttp_valid(2, 0x5U));
+	assert(!asus_ttp_valid(0, 0));
+
+	/* Cycling skips unsupported policies and wraps around. */
+	assert(asus_ttp_next(0, all) == 1);
+	assert(asus_ttp_next(1, all) == 2);
+	assert(asus_ttp_next(2, all) == 0);
+	assert(asus_ttp_next(0, 0x5U) == 2);
+	assert(asus_ttp_next(2, 0x5U) == 0);
+	assert(asus_ttp_next(1, 0x5U) == 2);
+	assert(asus_ttp_next(1, 0x2U) == 1);
+	assert(asus_ttp_next(0, 0) == 0);
+
+	/* devctl payload: "notify=0xNN". */
+	asus_ttp_format_notify(buf, sizeof(buf), 0);
+	assert(strcmp(buf, "notify=0x00") == 0);
+	asus_ttp_format_notify(buf, sizeof(buf), 1);
+	assert(strcmp(buf, "notify=0x01") == 0);
+	asus_ttp_format_notify(buf, sizeof(buf), 2);
+	assert(strcmp(buf, "notify=0x02") == 0);
+	asus_ttp_format_notify(buf, sizeof(buf), 0x1ffU);
+	assert(strcmp(buf, "notify=0xff") == 0);
+	/* Truncation must stay NUL terminated. */
+	asus_ttp_format_notify(buf, 8, 2);
+	assert(strlen(buf) == 7);
+
+	/* Choices string. */
+	asus_ttp_format_choices(choices, sizeof(choices), all);
+	assert(strcmp(choices, "0 1 2") == 0);
+	asus_ttp_format_choices(choices, sizeof(choices), 0x5U);
+	assert(strcmp(choices, "0 2") == 0);
+	asus_ttp_format_choices(choices, sizeof(choices), 0x2U);
+	assert(strcmp(choices, "1") == 0);
+	asus_ttp_format_choices(choices, sizeof(choices), 0);
+	assert(strcmp(choices, "") == 0);
+	asus_ttp_format_choices(choices, 4, all);
+	assert(strcmp(choices, "0 1") == 0);
+	asus_ttp_format_choices(choices, 1, all);
+	assert(strcmp(choices, "") == 0);
+	asus_ttp_format_choices(choices, 0, all);
+}
+
 int
 main(void)
 {
 	test_backlight_conversions();
+	test_thermal_policy();
 	test_fan_curve_valid();
 	test_fan_curve_invalid();
 	printf("All unit tests passed!\n");
