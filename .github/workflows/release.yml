@@ -249,10 +249,10 @@ jobs:
           retention-days: 7
 
   publish-release:
-    name: Update Port & Publish GitHub Release (${{ needs.semantic-version.outputs.tag }})
+    name: Update Port, Publish Signed Release & Trigger R2 Publisher (${{ needs.semantic-version.outputs.tag }})
     needs: [semantic-version, build-release-pkg]
     if: needs.semantic-version.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -279,15 +279,53 @@ jobs:
             git push origin main
           fi
 
-      - name: Prepare checksums and publish GitHub Release
+      - name: Checksum, sign SHA256SUMS, and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_TAG: ${{ needs.semantic-version.outputs.tag }}
         run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error::Missing RELEASE_SIGNING_KEY secret" >&2
+            exit 1
+          fi
           mkdir -p release-upload
           cp dl/release-pkg-*/*.pkg release-upload/
-          (cd release-upload && sha256sum *.pkg > SHA256SUMS)
-          gh release create "${{ needs.semantic-version.outputs.tag }}" \
+
+          (
+            cd release-upload
+            LC_ALL=C sha256sum *.pkg > SHA256SUMS
+          )
+
+          key="$(mktemp)"
+          trap 'rm -f -- "$key"' EXIT
+          chmod 0600 "$key"
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" \
+            -in release-upload/SHA256SUMS \
+            -out release-upload/SHA256SUMS.sig
+
+          gh release create "${RELEASE_TAG}" \
             release-upload/*.pkg \
             release-upload/SHA256SUMS \
-            --title "${{ needs.semantic-version.outputs.tag }}" \
+            release-upload/SHA256SUMS.sig \
+            --title "${RELEASE_TAG}" \
             --notes-file dl/release-notes/RELEASE_NOTES.md
+
+      - name: Trigger VaultBSD/ports-publisher
+        env:
+          GH_TOKEN: ${{ secrets.PUBLISHER_DISPATCH_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.semantic-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Missing PUBLISHER_DISPATCH_TOKEN secret" >&2
+            exit 1
+          fi
+          gh api repos/VaultBSD/ports-publisher/dispatches \
+            -f event_type=publish-package \
+            -f "client_payload[repo]=${REPO_SLUG}" \
+            -f "client_payload[tag]=${RELEASE_TAG}" \
+            -f 'client_payload[target]=releng-15.1'
