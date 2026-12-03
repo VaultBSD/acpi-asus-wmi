@@ -22,7 +22,7 @@ jobs:
       - name: Install lint & compiler tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang shellcheck
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev shellcheck
 
       - name: ShellCheck test scripts
         run: shellcheck tests/test_module.sh
