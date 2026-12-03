@@ -42,6 +42,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Provide hosted-runner workspace path for vmactions
+        run: |
+          # vmactions/freebsd-vm assumes the runner work dir is /home/runner/work
+          [ -e /home/runner/work ] || sudo ln -s "$(dirname "$(dirname "$GITHUB_WORKSPACE")")" /home/runner/work
+
       - name: Run FreeBSD 15.1 VM checks
         id: vm
         uses: vmactions/freebsd-vm@v1
