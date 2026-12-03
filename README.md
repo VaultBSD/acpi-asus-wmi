@@ -1,6 +1,6 @@
 # acpi-asus-wmi (FreeBSD stable/15)
 
-Modernized FreeBSD `acpi_asus_wmi` kernel module and port (`sysutils/acpi-asus-wmi-kmod`) providing working keyboard backlight LED control, fan monitoring and custom fan curves, thermal policies, battery charge threshold, PPT power limits, tablet-mode reporting, and GPU controls for modern ASUS ROG/TUF laptops across FreeBSD `releng/15.1`, `releng/15.2`, and `stable/15`.
+Modernized FreeBSD `acpi_asus_wmi` kernel module providing working keyboard backlight LED control, fan monitoring and custom fan curves, thermal policies, battery charge threshold, PPT power limits, tablet-mode reporting, and GPU controls for modern ASUS ROG/TUF laptops across FreeBSD `releng/15.1`, `releng/15.2`, and `stable/15`.
 
 ## Key Fixes & Features
 
@@ -31,20 +31,7 @@ make
 sudo kldload ./acpi_asus_wmi.ko
 ```
 
-Or build and install via the FreeBSD port in [`port/sysutils/acpi-asus-wmi-kmod`](port/sysutils/acpi-asus-wmi-kmod):
-
-```sh
-cd port/sysutils/acpi-asus-wmi-kmod
-sudo make install clean
-```
-
-Or install a prebuilt `.pkg` from [GitHub Releases](https://github.com/skynet-core/acpi-asus-wmi/releases):
-
-```sh
-sudo pkg add acpi-asus-wmi-kmod-*.pkg
-```
-
-> **Note (`releng/15.2` / `stable/15`):** FreeBSD `USES=kmod` binds binary packages to `OSVERSION` (`.1501000` for `15.1-RELEASE`, `.1502000` for `15.2-RELEASE`). Users on `releng/15.2` or `stable/15` should build from the port (`make install clean`, optionally passing `SRC_BASE=/path/to/src`) or install the matching `.1502000.pkg` once published.
+> **FreeBSD port / package:** the port (`sysutils/acpi-asus-wmi-kmod`) now lives in the [VaultBSD/ports](https://github.com/VaultBSD/ports) tree (`<category>/<portname>`). It is built with poudriere and published to the VaultBSD pkg repository; see https://ports.vaultbsd.org/README.md for how to use it. FreeBSD `USES=kmod` binds binary packages to `OSVERSION` (`.1501000` for `15.1-RELEASE`, `.1502000` for `15.2-RELEASE`); on `releng/15.2` or `stable/15` use a matching package or build the module from source as above.
 
 To load `/boot/modules/acpi_asus_wmi.ko` at boot instead of the base kernel's `/boot/kernel/acpi_asus_wmi.ko`, add it to `kld_list` in `/etc/rc.conf`:
 
@@ -518,18 +505,12 @@ sudo service devd restart
 
 | Kernel | `acpi_asus_wmi.ko` | Result | Notes |
 |---|---|---|---|
-| `GENERIC` | Port `/boot/modules/acpi_asus_wmi.ko` | **59/59 PASS** (count is hardware dependent) | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
+| `GENERIC` | Installed `/boot/modules/acpi_asus_wmi.ko` | **59/59 PASS** (count is hardware dependent) | Branch build; includes thermal-policy, devd event, resume and reload-leak tests |
 | `GENERIC-KASAN` | Instrumented (`__asan_`) | **59/59 PASS** | `debug.kasan.panic_on_violation=1`, `WITNESS` + `INVARIANTS` clean |
 | `GENERIC-KMSAN` | Instrumented (`__msan_`) | **59/59 PASS** | No MSan report attributable to the module, `WITNESS` + `INVARIANTS` clean. Run with `debug.kmsan.panic_on_violation=0` because the base kernel's ZFS/GEOM path (`zio_data_alloc` -> `g_disk_start`) and `net80211`/`iwlwifi` trigger MSan reports of their own (booted with `if_iwlwifi` blocklisted) |
 
-## CI & Semantic Releases
+## CI
 
 - **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))**:
   - `lint-and-unit-tests`: runs `shellcheck` on `tests/test_module.sh` and compiles/runs [`tests/unit_tests.c`](tests/unit_tests.c) under AddressSanitizer + UndefinedBehaviorSanitizer.
-  - `freebsd-build-and-port`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`releng/15.1` with `EVDEV_SUPPORT=1` and `WITHOUT_EVDEV=1`, `releng/15.2` with `SYSDIR` and `EVDEV_SUPPORT=1`/`WITHOUT_EVDEV=1`, and `stable/15` kernel headers), runs a 3× `kldload`/`kldunload` smoke test, runs `portlint -AC`, builds/verifies the `.pkg` with `stage check-plist stage-qa package`, and validates port staging against `releng/15.2` (`SRC_BASE=/tmp/src-15.2`).
-- **Semantic Release ([`.github/workflows/release.yml`](.github/workflows/release.yml))**:
-  - Triggered on every push / merged PR to `main` using [Conventional Commits](https://www.conventionalcommits.org/):
-    - `feat!:` or `BREAKING CHANGE:` -> **major** bump
-    - `feat:` -> **minor** bump
-    - `fix:` / `perf:` / `refactor:` / `revert:` -> **patch** bump
-  - Tags `vX.Y.Z`, generates the authentic port `distinfo` and `.pkg` inside FreeBSD 15.1, updates `port/sysutils/acpi-asus-wmi-kmod/{Makefile,distinfo}` on `main`, and publishes the GitHub Release with `.pkg` and `SHA256SUMS` attachments.
+  - `freebsd-build`: spins up a FreeBSD 15.1 QEMU VM (`vmactions/freebsd-vm`), builds with `-Werror` (`releng/15.1` with `EVDEV_SUPPORT=1` and `WITHOUT_EVDEV=1`, `releng/15.2` with `SYSDIR` and `EVDEV_SUPPORT=1`/`WITHOUT_EVDEV=1`, and `stable/15` kernel headers) and runs a 3× `kldload`/`kldunload` smoke test.

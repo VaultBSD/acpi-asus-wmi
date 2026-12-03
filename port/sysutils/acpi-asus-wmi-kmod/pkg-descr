@@ -1,8 +1,0 @@
-Modernized FreeBSD acpi_asus_wmi kernel module replacing the base
-implementation for modern ASUS ROG and TUF laptops.
-
-Provides 5-DWORD WMNB parameter marshaling, ACPI buffer return parsing,
-USB N-KEY HID keyboard LED brightness control (0x0b05:0x19b6 and sibling
-models) integrated with backlight(9) and evdev(4), CPU/GPU fan RPM
-monitoring, custom fan curves, thermal policies, battery charge threshold,
-CPU/GPU PPT limits, and ROG Flow tablet mode reporting.
