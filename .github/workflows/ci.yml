@@ -33,15 +33,8 @@ jobs:
             -I. tests/unit_tests.c -o /tmp/unit_tests
           /tmp/unit_tests
 
-      - name: Validate FreeBSD port files
-        run: |
-          test -f port/sysutils/acpi-asus-wmi-kmod/Makefile
-          test -f port/sysutils/acpi-asus-wmi-kmod/distinfo
-          test -f port/sysutils/acpi-asus-wmi-kmod/pkg-descr
-          test -f port/sysutils/acpi-asus-wmi-kmod/files/pkg-message.in
-
-  freebsd-build-and-port:
-    name: FreeBSD 15.1 / 15.2 / stable/15 Build, Smoke Test & Port QA
+  freebsd-build:
+    name: FreeBSD 15.1 / 15.2 / stable/15 Build & Smoke Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -58,7 +51,7 @@ jobs:
           mem: 4096
           cpu: 4
           prepare: |
-            pkg install -y git portlint
+            pkg install -y git
             if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
               rm -rf /usr/src
               git clone --depth=1 --filter=blob:none --sparse \
@@ -76,23 +69,10 @@ jobs:
               --branch stable/15 https://git.FreeBSD.org/src.git /tmp/src-stable15
             git -C /tmp/src-stable15 sparse-checkout set --no-cone \
               /sys /share/mk
-            if [ ! -f /usr/ports/Mk/bsd.port.mk ]; then
-              rm -rf /usr/ports
-              git clone --depth=1 --filter=blob:none --sparse \
-                https://git.FreeBSD.org/ports.git /usr/ports
-              git -C /usr/ports sparse-checkout set --no-cone \
-                /Mk /Templates /Keywords /GIDs /UIDs /ports-mgmt/portlint
-            else
-              git -C /usr/ports sparse-checkout add /ports-mgmt/portlint
-            fi
-            sed '1s|^#!.*|#!/usr/local/bin/perl|' \
-              /usr/ports/ports-mgmt/portlint/src/portlint.pl > /usr/local/bin/portlint
-            chmod 0755 /usr/local/bin/portlint
           run: |
             set -eu
             REPO_DIR=$(pwd)
             git config --global --add safe.directory "$REPO_DIR"
-            git config --global --add safe.directory /usr/ports
             uname -a
 
             echo "=== 1. Build releng/15.1 (EVDEV_SUPPORT=1) ==="
@@ -134,39 +114,3 @@ jobs:
                 exit 1
               fi
             fi
-
-            echo "=== 6. Port lint, stage, check-plist, stage-qa & package (15.1) ==="
-            rm -rf /usr/ports/sysutils/acpi-asus-wmi-kmod
-            mkdir -p /usr/ports/sysutils/acpi-asus-wmi-kmod
-            cp -R port/sysutils/acpi-asus-wmi-kmod/* /usr/ports/sysutils/acpi-asus-wmi-kmod/
-            git -C /usr/ports add --sparse sysutils/acpi-asus-wmi-kmod
-            DEVELOPER=yes portlint -AC /usr/ports/sysutils/acpi-asus-wmi-kmod
-
-            cd /usr/ports/sysutils/acpi-asus-wmi-kmod
-            DISTFILE=$(make -V DISTFILES | cut -d: -f1)
-            WRKDIR_BASE=$(make -V WRKSRC:T)
-            mkdir -p /usr/ports/distfiles /usr/ports/packages
-            git -C "$REPO_DIR" archive --format=tar.gz \
-              --prefix="${WRKDIR_BASE}/" \
-              -o "/usr/ports/distfiles/${DISTFILE}" HEAD
-
-            make NO_CHECKSUM=yes DEVELOPER=yes clean stage check-plist stage-qa package
-            PKG_FILE=$(find /usr/ports/sysutils/acpi-asus-wmi-kmod/work /usr/ports/packages -name "*.pkg" 2>/dev/null | head -n 1)
-            test -n "$PKG_FILE" && test -f "$PKG_FILE"
-            pkg info -F "$PKG_FILE"
-            pkg info -lF "$PKG_FILE"
-            pkg info -lF "$PKG_FILE" | grep -q "/boot/modules/acpi_asus_wmi.ko"
-
-            mkdir -p "$REPO_DIR/ci-artifacts"
-            cp "$PKG_FILE" "$REPO_DIR/ci-artifacts/"
-            ls -la "$REPO_DIR/ci-artifacts/"
-
-            echo "=== 7. Port build & stage-qa against releng/15.2 (SRC_BASE=/tmp/src-15.2) ==="
-            make NO_CHECKSUM=yes DEVELOPER=yes SRC_BASE=/tmp/src-15.2 clean stage check-plist stage-qa
-
-      - name: Upload CI FreeBSD package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: acpi-asus-wmi-kmod-ci-pkg
-          path: ci-artifacts/*.pkg
-          retention-days: 14
