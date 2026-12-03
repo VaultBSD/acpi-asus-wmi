@@ -14,7 +14,7 @@ concurrency:
 jobs:
   lint-and-unit-tests:
     name: Lint & ASan/UBSan Unit Tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -35,7 +35,7 @@ jobs:
 
   freebsd-build:
     name: FreeBSD 15.1 / 15.2 / stable/15 Build & Smoke Test
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, podman]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
