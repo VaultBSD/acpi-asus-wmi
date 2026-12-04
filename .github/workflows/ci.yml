@@ -55,6 +55,78 @@ jobs:
           # vmactions/freebsd-vm assumes the runner work dir is /home/runner/work
           [ -e /home/runner/work ] || sudo ln -s "$(dirname "$(dirname "$GITHUB_WORKSPACE")")" /home/runner/work
 
+      - name: Prepare cached FreeBSD sparse sources
+        id: freebsd-src-cache
+        run: |
+          set -eu
+          STAGE="$(dirname "$GITHUB_WORKSPACE")/.freebsd-src"
+          rm -rf "$STAGE"
+          if [ -d /var/cache/ci ] && [ -w /var/cache/ci ]; then
+            echo "local_cache=true" >> "$GITHUB_OUTPUT"
+            CACHE_ROOT="/var/cache/ci/freebsd-src"
+            mkdir -p "$CACHE_ROOT"
+            (
+              flock -x 9
+              sync_sparse() {
+                branch="$1"
+                dest="$2"
+                shift 2
+                if [ ! -f "$dest/sys/conf/kmod.mk" ]; then
+                  tmp="${dest}.tmp.$$"
+                  rm -rf "$tmp"
+                  git clone --depth=1 --filter=blob:none --sparse \
+                    --branch "$branch" https://git.FreeBSD.org/src.git "$tmp"
+                  git -C "$tmp" sparse-checkout set --no-cone "$@"
+                  rm -rf "$dest"
+                  mv "$tmp" "$dest"
+                  touch "$dest/.stamp"
+                elif [ ! -f "$dest/.stamp" ] || [ -n "$(find "$dest/.stamp" -mmin +1440 2>/dev/null)" ]; then
+                  git -C "$dest" fetch --depth=1 --filter=blob:none origin "$branch"
+                  git -C "$dest" reset --hard FETCH_HEAD
+                  touch "$dest/.stamp"
+                fi
+              }
+              sync_sparse releng/15.1 "$CACHE_ROOT/releng-15.1" /sys /share/mk /Makefile /Makefile.inc1
+              sync_sparse releng/15.2 "$CACHE_ROOT/releng-15.2" /sys /share/mk
+              sync_sparse stable/15 "$CACHE_ROOT/stable-15" /sys /share/mk
+            ) 9>"$CACHE_ROOT/.lock"
+            mkdir -p "$STAGE"
+            for sub in releng-15.1 releng-15.2 stable-15; do
+              mkdir -p "$STAGE/$sub"
+              rsync -a --exclude=.git --exclude=.stamp "$CACHE_ROOT/$sub/" "$STAGE/$sub/"
+            done
+          else
+            echo "local_cache=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache FreeBSD sparse sources (fallback)
+        if: steps.freebsd-src-cache.outputs.local_cache != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ../.freebsd-src
+          key: freebsd-src-sparse-v1
+
+      - name: Populate FreeBSD sparse sources (fallback)
+        if: steps.freebsd-src-cache.outputs.local_cache != 'true'
+        run: |
+          set -eu
+          STAGE="$(dirname "$GITHUB_WORKSPACE")/.freebsd-src"
+          mkdir -p "$STAGE"
+          clone_fallback() {
+            branch="$1"
+            dest="$2"
+            shift 2
+            [ -f "$dest/sys/conf/kmod.mk" ] && return 0
+            rm -rf "$dest"
+            git clone --depth=1 --filter=blob:none --sparse \
+              --branch "$branch" https://git.FreeBSD.org/src.git "$dest"
+            git -C "$dest" sparse-checkout set --no-cone "$@"
+            rm -rf "$dest/.git"
+          }
+          clone_fallback releng/15.1 "$STAGE/releng-15.1" /sys /share/mk /Makefile /Makefile.inc1
+          clone_fallback releng/15.2 "$STAGE/releng-15.2" /sys /share/mk
+          clone_fallback stable/15 "$STAGE/stable-15" /sys /share/mk
+
       - name: Run FreeBSD 15.1 VM checks
         id: vm
         uses: vmactions/freebsd-vm@v1
@@ -63,35 +135,15 @@ jobs:
           usesh: true
           mem: 4096
           cpu: 4
-          cache-after-prepare: true
-          cache-after-prepare-key-suffix: acpi-asus-wmi-freebsd-15.1-v1
-          prepare: |
-            command -v git >/dev/null 2>&1 || pkg install -y git
-            if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
-              rm -rf /usr/src
-              git clone --depth=1 --filter=blob:none --sparse \
-                --branch releng/15.1 https://git.FreeBSD.org/src.git /usr/src
-              git -C /usr/src sparse-checkout set --no-cone \
-                /sys /share/mk /Makefile /Makefile.inc1
-            fi
-            if [ ! -f /usr/src-15.2/sys/conf/kmod.mk ]; then
-              rm -rf /usr/src-15.2
-              git clone --depth=1 --filter=blob:none --sparse \
-                --branch releng/15.2 https://git.FreeBSD.org/src.git /usr/src-15.2
-              git -C /usr/src-15.2 sparse-checkout set --no-cone \
-                /sys /share/mk
-            fi
-            if [ ! -f /usr/src-stable15/sys/conf/kmod.mk ]; then
-              rm -rf /usr/src-stable15
-              git clone --depth=1 --filter=blob:none --sparse \
-                --branch stable/15 https://git.FreeBSD.org/src.git /usr/src-stable15
-              git -C /usr/src-stable15 sparse-checkout set --no-cone \
-                /sys /share/mk
-            fi
           run: |
             set -eu
             REPO_DIR=$(pwd)
-            git config --global --add safe.directory "$REPO_DIR"
+            SRC_CACHE="$(dirname "$REPO_DIR")/.freebsd-src"
+            rm -rf /usr/src
+            ln -sfn "$SRC_CACHE/releng-15.1" /usr/src
+            if command -v git >/dev/null 2>&1; then
+              git config --global --add safe.directory "$REPO_DIR"
+            fi
             uname -a
 
             echo "=== 1. Build releng/15.1 (EVDEV_SUPPORT=1) ==="
@@ -104,13 +156,13 @@ jobs:
 
             echo "=== 3. Build releng/15.2 compatibility check (SYSDIR only) ==="
             make clean
-            make -m /usr/src-15.2/share/mk SYSDIR=/usr/src-15.2/sys
+            make -m "$SRC_CACHE/releng-15.2/share/mk" SYSDIR="$SRC_CACHE/releng-15.2/sys"
             make clean
-            make -m /usr/src-15.2/share/mk SYSDIR=/usr/src-15.2/sys WITHOUT_EVDEV=1
+            make -m "$SRC_CACHE/releng-15.2/share/mk" SYSDIR="$SRC_CACHE/releng-15.2/sys" WITHOUT_EVDEV=1
 
             echo "=== 4. Build stable/15 compatibility check ==="
             make clean
-            make -m /usr/src-stable15/share/mk SYSDIR=/usr/src-stable15/sys
+            make -m "$SRC_CACHE/stable-15/share/mk" SYSDIR="$SRC_CACHE/stable-15/sys"
 
             echo "=== 5. Rebuild releng/15.1 and run 3x kldload/kldunload smoke test ==="
             make clean
@@ -133,3 +185,7 @@ jobs:
                 exit 1
               fi
             fi
+
+      - name: Clean staged FreeBSD sources
+        if: always()
+        run: rm -rf "$(dirname "$GITHUB_WORKSPACE")/.freebsd-src"
