@@ -21,8 +21,15 @@ jobs:
 
       - name: Install lint & compiler tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang libclang-rt-dev shellcheck
+          if ! command -v shellcheck >/dev/null 2>&1 || \
+             ! command -v clang >/dev/null 2>&1 || \
+             ! printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=address,undefined - -o /tmp/asan_probe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang libclang-rt-dev shellcheck
+          fi
+          rm -f /tmp/asan_probe
+          clang --version
+          shellcheck --version
 
       - name: ShellCheck test scripts
         run: shellcheck tests/test_module.sh
@@ -36,6 +43,7 @@ jobs:
   freebsd-build:
     name: FreeBSD 15.1 / 15.2 / stable/15 Build & Smoke Test
     runs-on: [self-hosted, linux, podman]
+    timeout-minutes: 180
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,8 +63,10 @@ jobs:
           usesh: true
           mem: 4096
           cpu: 4
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: acpi-asus-wmi-freebsd-15.1-v1
           prepare: |
-            pkg install -y git
+            command -v git >/dev/null 2>&1 || pkg install -y git
             if [ ! -f /usr/src/sys/conf/kmod.mk ]; then
               rm -rf /usr/src
               git clone --depth=1 --filter=blob:none --sparse \
@@ -64,16 +74,20 @@ jobs:
               git -C /usr/src sparse-checkout set --no-cone \
                 /sys /share/mk /Makefile /Makefile.inc1
             fi
-            rm -rf /tmp/src-15.2
-            git clone --depth=1 --filter=blob:none --sparse \
-              --branch releng/15.2 https://git.FreeBSD.org/src.git /tmp/src-15.2
-            git -C /tmp/src-15.2 sparse-checkout set --no-cone \
-              /sys /share/mk
-            rm -rf /tmp/src-stable15
-            git clone --depth=1 --filter=blob:none --sparse \
-              --branch stable/15 https://git.FreeBSD.org/src.git /tmp/src-stable15
-            git -C /tmp/src-stable15 sparse-checkout set --no-cone \
-              /sys /share/mk
+            if [ ! -f /usr/src-15.2/sys/conf/kmod.mk ]; then
+              rm -rf /usr/src-15.2
+              git clone --depth=1 --filter=blob:none --sparse \
+                --branch releng/15.2 https://git.FreeBSD.org/src.git /usr/src-15.2
+              git -C /usr/src-15.2 sparse-checkout set --no-cone \
+                /sys /share/mk
+            fi
+            if [ ! -f /usr/src-stable15/sys/conf/kmod.mk ]; then
+              rm -rf /usr/src-stable15
+              git clone --depth=1 --filter=blob:none --sparse \
+                --branch stable/15 https://git.FreeBSD.org/src.git /usr/src-stable15
+              git -C /usr/src-stable15 sparse-checkout set --no-cone \
+                /sys /share/mk
+            fi
           run: |
             set -eu
             REPO_DIR=$(pwd)
@@ -90,13 +104,13 @@ jobs:
 
             echo "=== 3. Build releng/15.2 compatibility check (SYSDIR only) ==="
             make clean
-            make -m /tmp/src-15.2/share/mk SYSDIR=/tmp/src-15.2/sys
+            make -m /usr/src-15.2/share/mk SYSDIR=/usr/src-15.2/sys
             make clean
-            make -m /tmp/src-15.2/share/mk SYSDIR=/tmp/src-15.2/sys WITHOUT_EVDEV=1
+            make -m /usr/src-15.2/share/mk SYSDIR=/usr/src-15.2/sys WITHOUT_EVDEV=1
 
             echo "=== 4. Build stable/15 compatibility check ==="
             make clean
-            make -m /tmp/src-stable15/share/mk SYSDIR=/tmp/src-stable15/sys
+            make -m /usr/src-stable15/share/mk SYSDIR=/usr/src-stable15/sys
 
             echo "=== 5. Rebuild releng/15.1 and run 3x kldload/kldunload smoke test ==="
             make clean
