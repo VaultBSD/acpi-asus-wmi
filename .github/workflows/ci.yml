@@ -42,7 +42,7 @@ jobs:
 
   freebsd-build:
     name: FreeBSD 15.1 / 15.2 / stable/15 Build & Smoke Test
-    runs-on: [self-hosted, linux, podman]
+    runs-on: [self-hosted, linux, podman, kvm]
     timeout-minutes: 180
     steps:
       - name: Checkout repository
