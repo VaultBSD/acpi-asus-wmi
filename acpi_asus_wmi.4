@@ -65,6 +65,15 @@ The policy selected by software is saved by the driver and re-applied when
 the system resumes, because the firmware frequently falls back to the
 balanced policy across a suspend cycle.
 Custom fan curves that were enabled are rewritten afterwards.
+.Ss Battery charge threshold
+.Bl -tag -width indent
+.It Va charge_control_end_threshold
+Read-write (40..100%).
+Sets the battery charge end threshold in firmware.
+Because the firmware exposes no read-back and may reset the volatile EC limit
+across suspend cycles, a threshold explicitly configured by software is saved by
+the driver and re-applied on resume.
+.El
 .Pp
 The driver does not read or modify
 .Va hw.acpi.cpu.cx_lowest ;

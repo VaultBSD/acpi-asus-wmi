@@ -115,6 +115,8 @@ struct acpi_asus_wmi_softc {
 	bool			ttp_valid;	/* ttp_mode was explicitly set */
 	char			ttp_choices_str[ASUS_TTP_CHOICES_LEN];
 	int			rsoc;
+	bool			rsoc_present;	/* RSOC charge limit probed */
+	bool			rsoc_valid;	/* rsoc was explicitly set */
 	int			whisper_mode;
 	int			ppt_pl1_spl;
 	int			ppt_pl2_sppt;
@@ -399,8 +401,8 @@ static const struct {
 		.dev_id		= ASUS_WMI_DEVID_RSOC,
 		.description	= "Battery charge end threshold (40-100%)",
 		.kind		= ASUS_SYSCTL_RSOC,
-		.min_val	= 40,
-		.max_val	= 100,
+		.min_val	= ASUS_RSOC_MIN,
+		.max_val	= ASUS_RSOC_MAX,
 	},
 	{
 		.name		= "ac_status",
@@ -744,6 +746,26 @@ asus_wmi_policy_notify(uint32_t policy)
 }
 
 static int
+asus_wmi_rsoc_set(struct acpi_asus_wmi_softc *sc, int rsoc)
+{
+	int error;
+
+	ACPI_SERIAL_ASSERT(asus_wmi);
+
+	if (!sc->rsoc_present)
+		return (ENXIO);
+	if (!asus_rsoc_valid(rsoc))
+		return (EINVAL);
+	error = acpi_wpi_asus_set_devstate(sc, ASUS_WMI_DEVID_RSOC,
+	    (UINT32)rsoc, NULL);
+	if (error == 0) {
+		sc->rsoc = rsoc;
+		sc->rsoc_valid = true;
+	}
+	return (error);
+}
+
+static int
 asus_fan_curve_set_ttp(struct acpi_asus_wmi_softc *sc, uint32_t mode)
 {
 	int error;
@@ -1012,6 +1034,8 @@ next:
 			    sc->ttp_choices_str, 0,
 			    "Supported throttle thermal policies "
 			    "(0 - balanced, 1 - performance, 2 - low-power)");
+		} else if (acpi_asus_wmi_sysctls[i].kind == ASUS_SYSCTL_RSOC) {
+			sc->rsoc_present = true;
 		}
 
 		if (acpi_asus_wmi_sysctls[i].rdonly) {
@@ -1242,6 +1266,18 @@ acpi_asus_wmi_resume(device_t dev)
 		if (sc->fan_curves[f].enabled &&
 		    asus_fan_curve_write_hw(sc, f) != 0)
 			sc->fan_curves[f].enabled = false;
+	}
+	/*
+	 * ASUS EC resets the volatile battery charge end threshold across
+	 * suspend/power transitions on models without NVRAM retention;
+	 * re-apply what software explicitly configured.
+	 */
+	if (sc->rsoc_present && sc->rsoc_valid) {
+		error = asus_wmi_rsoc_set(sc, sc->rsoc);
+		if (error != 0)
+			device_printf(dev,
+			    "failed to restore charge threshold %d: %d\n",
+			    sc->rsoc, error);
 	}
 	ACPI_SERIAL_END(asus_wmi);
 
@@ -1611,13 +1647,7 @@ acpi_asus_wmi_sysctl_set(struct acpi_asus_wmi_softc *sc, int idx, int arg,
 			*ttp_changed = true;
 		return (error);
 	case ASUS_SYSCTL_RSOC:
-		if (arg < min_v || arg > max_v)
-			return (EINVAL);
-		error = acpi_wpi_asus_set_devstate(sc, dev_id, (UINT32)arg,
-		    NULL);
-		if (error == 0)
-			sc->rsoc = arg;
-		return (error);
+		return (asus_wmi_rsoc_set(sc, arg));
 	case ASUS_SYSCTL_WHISPER:
 		if (arg < min_v || arg > max_v)
 			return (EINVAL);

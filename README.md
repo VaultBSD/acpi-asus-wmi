@@ -220,7 +220,7 @@ sudo sysctl dev.acpi_asus_wmi.0.dgpu_disable=0
 sudo sysctl dev.acpi_asus_wmi.0.boot_sound=0
 ```
 
-> **Note:** ASUS WMI write-only controls (`throttle_thermal_policy`, `charge_control_end_threshold`, `nv_whisper_mode`, `ppt_*`, `nv_dynamic_boost`, `nv_temp_target`) do not support firmware readback in DSDT; reading those sysctls returns the last value written by the driver (`-1` for `ppt_*`, `nv_dynamic_boost`, and `nv_temp_target` until first set, `100` for `charge_control_end_threshold`, `0` for `throttle_thermal_policy` / `nv_whisper_mode`).
+> **Note:** ASUS WMI write-only controls (`throttle_thermal_policy`, `charge_control_end_threshold`, `nv_whisper_mode`, `ppt_*`, `nv_dynamic_boost`, `nv_temp_target`) do not support firmware readback in DSDT; reading those sysctls returns the last value written by the driver (`-1` for `ppt_*`, `nv_dynamic_boost`, and `nv_temp_target` until first set, `100` for `charge_control_end_threshold`, `0` for `throttle_thermal_policy` / `nv_whisper_mode`). Once explicitly set, both `throttle_thermal_policy` and `charge_control_end_threshold` are restored automatically on ACPI resume.
 
 ### Hardware Hotkey Handling (`handle_keys`)
 
@@ -254,7 +254,7 @@ When `/boot/modules/acpi_asus_wmi.ko` is listed in `kld_list` in `/etc/rc.conf`,
 | `kbd_backlight` | RW | `0..3` | Keyboard LED brightness (`0` off .. `3` max; WMI or N-KEY HID bridge) |
 | `throttle_thermal_policy` | RW | `0..2` | `0` = balanced, `1` = overboost/turbo, `2` = silent (emits a `devd` `THERMAL_POLICY` event, restored on resume) |
 | `throttle_thermal_policy_choices` | R | string | Space separated list of policies known to the driver (the firmware cannot be queried for a subset), e.g. `0 1 2` |
-| `charge_control_end_threshold` | RW | `40..100` | Battery charge end threshold (%) |
+| `charge_control_end_threshold` | RW | `40..100` | Battery charge end threshold (%, restored on resume once set) |
 | `cpu_fan_rpm` / `gpu_fan_rpm` / `mid_fan_rpm` | R | `int` | Live fan speed in RPM |
 | `cpu_temp` / `gpu_temp` | R | `int` | Live EC temperature in °C |
 | `fan_curve.{cpu,gpu,mid}` | RW | 8 × `temp:pwm` | Custom fan curve (`0..120` °C, `0..100` %, non-decreasing) |

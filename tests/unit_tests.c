@@ -9,6 +9,7 @@
 #endif
 
 #include <assert.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -174,11 +175,30 @@ test_thermal_policy(void)
 	asus_ttp_format_choices(choices, 0, all);
 }
 
+static void
+test_rsoc(void)
+{
+	assert(ASUS_RSOC_MIN == 40);
+	assert(ASUS_RSOC_MAX == 100);
+
+	assert(!asus_rsoc_valid(INT_MIN));
+	assert(!asus_rsoc_valid(-1));
+	assert(!asus_rsoc_valid(0));
+	assert(!asus_rsoc_valid(39));
+	assert(asus_rsoc_valid(40));
+	assert(asus_rsoc_valid(60));
+	assert(asus_rsoc_valid(80));
+	assert(asus_rsoc_valid(100));
+	assert(!asus_rsoc_valid(101));
+	assert(!asus_rsoc_valid(INT_MAX));
+}
+
 int
 main(void)
 {
 	test_backlight_conversions();
 	test_thermal_policy();
+	test_rsoc();
 	test_fan_curve_valid();
 	test_fan_curve_invalid();
 	printf("All unit tests passed!\n");

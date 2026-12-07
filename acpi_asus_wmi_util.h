@@ -48,6 +48,15 @@
 #define	ASUS_FAN_CURVE_MAX_TEMP		120U
 #define	ASUS_FAN_CURVE_MAX_PWM		100U
 #define	ASUS_KBD_MAX_LEVEL		3U
+#define	ASUS_RSOC_MIN			40
+#define	ASUS_RSOC_MAX			100
+
+static inline bool
+asus_rsoc_valid(int rsoc)
+{
+
+	return (rsoc >= ASUS_RSOC_MIN && rsoc <= ASUS_RSOC_MAX);
+}
 
 /*
  * Vendor-neutral thermal/platform policy.  The numeric values are the ones
