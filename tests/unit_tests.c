@@ -191,6 +191,13 @@ test_rsoc(void)
 	assert(asus_rsoc_valid(100));
 	assert(!asus_rsoc_valid(101));
 	assert(!asus_rsoc_valid(INT_MAX));
+
+	/* DEVS retval acceptance: only 1 indicates firmware acceptance. */
+	assert(asus_devs_retval_ok(1U));
+	assert(!asus_devs_retval_ok(0U));
+	assert(!asus_devs_retval_ok(2U));
+	assert(!asus_devs_retval_ok(0xfffffffeU));
+	assert(!asus_devs_retval_ok(0xffffffffU));
 }
 
 int

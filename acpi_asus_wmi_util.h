@@ -59,6 +59,17 @@ asus_rsoc_valid(int rsoc)
 }
 
 /*
+ * ASUS WMI DEVS returns 1 on success; any other value (including 0) indicates
+ * the firmware rejected the request.
+ */
+static inline bool
+asus_devs_retval_ok(uint32_t retval)
+{
+
+	return (retval == 1U);
+}
+
+/*
  * Vendor-neutral thermal/platform policy.  The numeric values are the ones
  * understood by the ASUS WMI THROTTLE_THERMAL_POLICY device (DEVS), and
  * they are deliberately kept independent from any sysctl or devctl glue so

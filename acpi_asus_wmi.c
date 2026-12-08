@@ -723,7 +723,7 @@ asus_wmi_policy_set(struct acpi_asus_wmi_softc *sc, uint32_t policy)
 	    ASUS_WMI_DEVID_THROTTLE_THERMAL_POLICY, policy, &ret);
 	if (error != 0)
 		return (error);
-	if (ret != 1) {
+	if (!asus_devs_retval_ok(ret)) {
 		device_printf(sc->dev,
 		    "firmware rejected thermal policy %u (retval %#x)\n",
 		    policy, ret);
@@ -748,6 +748,7 @@ asus_wmi_policy_notify(uint32_t policy)
 static int
 asus_wmi_rsoc_set(struct acpi_asus_wmi_softc *sc, int rsoc)
 {
+	UINT32 ret = 0;
 	int error;
 
 	ACPI_SERIAL_ASSERT(asus_wmi);
@@ -757,12 +758,18 @@ asus_wmi_rsoc_set(struct acpi_asus_wmi_softc *sc, int rsoc)
 	if (!asus_rsoc_valid(rsoc))
 		return (EINVAL);
 	error = acpi_wpi_asus_set_devstate(sc, ASUS_WMI_DEVID_RSOC,
-	    (UINT32)rsoc, NULL);
-	if (error == 0) {
-		sc->rsoc = rsoc;
-		sc->rsoc_valid = true;
+	    (UINT32)rsoc, &ret);
+	if (error != 0)
+		return (error);
+	if (!asus_devs_retval_ok(ret)) {
+		device_printf(sc->dev,
+		    "firmware rejected charge threshold %d (retval %#x)\n",
+		    rsoc, ret);
+		return (EIO);
 	}
-	return (error);
+	sc->rsoc = rsoc;
+	sc->rsoc_valid = true;
+	return (0);
 }
 
 static int
